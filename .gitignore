@@ -1,0 +1,7 @@
+.DS_Store
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+Packages/MurmurCore/.build/
+Packages/MurmurCore/.swiftpm/

@@ -1,0 +1,181 @@
+import MurmurCore
+import SwiftUI
+import UIKit
+
+@MainActor
+final class KeyboardModel: ObservableObject {
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var partialText = ""
+    @Published private(set) var message: String?
+    @Published private(set) var hasFullAccess = false
+    @Published private(set) var languageMode: LanguageMode = .auto
+    @Published private(set) var returnLabel = "return"
+    @Published private(set) var showsGlobe = false
+    /// Set right after a tap, before the app confirms, so the button reacts instantly.
+    @Published private(set) var pending: Command?
+
+    private weak var controller: KeyboardViewController?
+    private var store: SharedStore?
+    private var notifier: DarwinNotifier?
+    private var timer: Timer?
+    private var lastHandledFinal: UUID?
+    private var awaitingFinalSince: Date?
+
+    init(controller: KeyboardViewController) {
+        self.controller = controller
+    }
+
+    var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
+    var inputController: UIInputViewController? { controller }
+
+    func appear() {
+        guard let controller else { return }
+        hasFullAccess = controller.hasFullAccess
+        showsGlobe = controller.needsInputModeSwitchKey
+        store = hasFullAccess ? SharedStore.appGroup() : nil
+        refreshReturnKey()
+
+        guard let store else {
+            phase = .idle
+            return
+        }
+        store.writeKeyboardPing(KeyboardPing(hasFullAccess: true))
+        languageMode = store.settings.languageMode
+        // Whatever final text exists now is from before this keyboard appeared: never insert it.
+        lastHandledFinal = store.state.final?.id
+        awaitingFinalSince = nil
+
+        let notifier = DarwinNotifier()
+        notifier.observe(MurmurIDs.stateNotification) { [weak self] in self?.refresh() }
+        notifier.observe(MurmurIDs.settingsNotification) { [weak self] in
+            guard let self, let store = self.store else { return }
+            self.languageMode = store.settings.languageMode
+        }
+        self.notifier = notifier
+
+        // Darwin notifications can be dropped; also poll, which catches a dead app too.
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        refresh()
+    }
+
+    func disappear() {
+        timer?.invalidate()
+        timer = nil
+        notifier = nil
+    }
+
+    func refresh() {
+        guard let store else { return }
+        let state = store.state
+        let effective = state.effectivePhase()
+        if let pending {
+            // Keep the optimistic look until the app catches up (or 3 s pass).
+            let caughtUp = (pending == .start && effective == .recording)
+                || (pending == .stop && effective != .recording)
+                || (pending == .cancel && effective != .recording && effective != .finishing)
+            if caughtUp { self.pending = nil }
+        }
+        phase = effective
+        partialText = state.partialText
+        message = state.message
+
+        if let final = state.final, final.id != lastHandledFinal {
+            lastHandledFinal = final.id
+            if let since = awaitingFinalSince, Date().timeIntervalSince(since) < 60 {
+                insert(final.text)
+            }
+            awaitingFinalSince = nil
+            pending = nil
+        }
+    }
+
+    // MARK: Actions
+
+    func micTapped() {
+        guard let store else { return }
+        UIDevice.current.playInputClick()
+        switch MicButtonPolicy.action(for: store.state) {
+        case .openApp:
+            awaitingFinalSince = nil
+            controller?.openApp(MurmurIDs.dictateURL)
+        case .send(let command):
+            send(command)
+            if command == .stop { awaitingFinalSince = Date() }
+        }
+    }
+
+    func cancelTapped() {
+        send(.cancel)
+        awaitingFinalSince = nil
+    }
+
+    private func send(_ command: Command) {
+        guard let store else { return }
+        pending = command
+        store.writeCommand(CommandMessage(command: command))
+        DarwinNotifier.post(MurmurIDs.commandNotification)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.pending == command { self?.pending = nil }
+        }
+    }
+
+    func cycleLanguage() {
+        guard let store else { return }
+        var settings = store.settings
+        settings.languageMode = settings.languageMode.next
+        store.writeSettings(settings)
+        languageMode = settings.languageMode
+        DarwinNotifier.post(MurmurIDs.settingsNotification)
+    }
+
+    private func insert(_ text: String) {
+        guard let proxy else { return }
+        let prepared = TextInsertion.prepare(text, before: proxy.documentContextBeforeInput)
+        guard !prepared.isEmpty else { return }
+        proxy.insertText(prepared)
+    }
+
+    func space() { proxy?.insertText(" ") }
+    func deleteBackward() { proxy?.deleteBackward() }
+    func returnKey() { proxy?.insertText("\n") }
+
+    func refreshReturnKey() {
+        switch proxy?.returnKeyType ?? .default {
+        case .send: returnLabel = "send"
+        case .search, .google, .yahoo: returnLabel = "search"
+        case .go, .route, .join: returnLabel = "go"
+        case .done: returnLabel = "done"
+        case .next: returnLabel = "next"
+        default: returnLabel = "return"
+        }
+    }
+
+    var displayPhase: Phase {
+        switch pending {
+        case .start: return .recording
+        case .stop: return phase == .recording ? .finishing : phase
+        default: return phase
+        }
+    }
+
+    var statusText: String {
+        if !hasFullAccess {
+            return "Turn on Allow Full Access: Settings → General → Keyboard → Keyboards → Murmur."
+        }
+        switch displayPhase {
+        case .recording:
+            if let message, partialText.isEmpty { return message }
+            return partialText.isEmpty ? "Listening…" : partialText
+        case .finishing:
+            return message ?? (partialText.isEmpty ? "Finishing…" : partialText)
+        case .live:
+            return "Tap the mic and talk."
+        case .idle:
+            return "Tap the mic — Murmur opens for a second to turn on the mic, then tap ◀ to come back."
+        }
+    }
+}

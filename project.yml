@@ -1,0 +1,92 @@
+name: Murmur
+options:
+  bundleIdPrefix: com.mhan
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    DEVELOPMENT_TEAM: 964VY7RPK4
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  WhisperKit:
+    url: https://github.com/argmaxinc/WhisperKit
+    exactVersion: 1.1.1
+  MurmurCore:
+    path: Packages/MurmurCore
+
+targets:
+  Murmur:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    dependencies:
+      - target: MurmurKeyboard
+      - package: WhisperKit
+        product: WhisperKit
+      - package: MurmurCore
+    entitlements:
+      path: App/Murmur.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.mhan.murmur
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Murmur
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSMicrophoneUsageDescription: Murmur listens while you dictate and turns your speech into text on this iPhone.
+        UIBackgroundModes:
+          - audio
+        CFBundleURLTypes:
+          - CFBundleURLName: com.mhan.murmur
+            CFBundleURLSchemes:
+              - murmur
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mhan.murmur
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+  MurmurKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Keyboard
+    dependencies:
+      - package: MurmurCore
+    entitlements:
+      path: Keyboard/MurmurKeyboard.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.mhan.murmur
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: Murmur
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: false
+            PrefersRightToLeft: false
+            PrimaryLanguage: en-US
+            RequestsOpenAccess: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mhan.murmur.keyboard
+        APPLICATION_EXTENSION_API_ONLY: YES
