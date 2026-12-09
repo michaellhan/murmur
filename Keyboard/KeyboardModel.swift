@@ -19,7 +19,9 @@ final class KeyboardModel: ObservableObject {
     private var notifier: DarwinNotifier?
     private var timer: Timer?
     private var lastHandledFinal: UUID?
-    private var awaitingFinalSince: Date?
+    /// True once this keyboard has started, watched or stopped a dictation: its final text
+    /// belongs in this text field, however long the model took (first run can take minutes).
+    private var awaitingFinal = false
 
     init(controller: KeyboardViewController) {
         self.controller = controller
@@ -43,7 +45,7 @@ final class KeyboardModel: ObservableObject {
         languageMode = store.settings.languageMode
         // Whatever final text exists now is from before this keyboard appeared: never insert it.
         lastHandledFinal = store.state.final?.id
-        awaitingFinalSince = nil
+        awaitingFinal = false
 
         let notifier = DarwinNotifier()
         notifier.observe(MurmurIDs.stateNotification) { [weak self] in self?.refresh() }
@@ -54,6 +56,7 @@ final class KeyboardModel: ObservableObject {
         self.notifier = notifier
 
         // Darwin notifications can be dropped; also poll, which catches a dead app too.
+        self.timer?.invalidate()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -82,13 +85,15 @@ final class KeyboardModel: ObservableObject {
         phase = effective
         partialText = state.partialText
         message = state.message
+        // Covers coming back from the app bounce (new keyboard instance mid-recording) and
+        // the app's own 5-minute auto-stop. Uses the raw phase: during the final pass after
+        // an interruption the heartbeat is gone but the text is still coming.
+        if state.phase == .recording || state.phase == .finishing { awaitingFinal = true }
 
         if let final = state.final, final.id != lastHandledFinal {
             lastHandledFinal = final.id
-            if let since = awaitingFinalSince, Date().timeIntervalSince(since) < 60 {
-                insert(final.text)
-            }
-            awaitingFinalSince = nil
+            if awaitingFinal { insert(final.text) }
+            awaitingFinal = false
             pending = nil
         }
     }
@@ -100,17 +105,17 @@ final class KeyboardModel: ObservableObject {
         UIDevice.current.playInputClick()
         switch MicButtonPolicy.action(for: store.state) {
         case .openApp:
-            awaitingFinalSince = nil
+            awaitingFinal = true
             controller?.openApp(MurmurIDs.dictateURL)
         case .send(let command):
             send(command)
-            if command == .stop { awaitingFinalSince = Date() }
+            awaitingFinal = true
         }
     }
 
     func cancelTapped() {
         send(.cancel)
-        awaitingFinalSince = nil
+        awaitingFinal = false
     }
 
     private func send(_ command: Command) {

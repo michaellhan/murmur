@@ -32,8 +32,25 @@ actor Transcriber {
 
     var isLoaded: Bool { kit != nil }
 
+    /// Tail of the load queue. Actor methods can interleave at awaits, so without this a
+    /// second load could start while the first is mid-download and put two models in memory.
+    private var loadChain: Task<Void, Never>?
+
     func ensureLoaded(variant wanted: String, onState: @escaping @Sendable (LoadState) -> Void) async throws {
-        if variant == wanted, kit != nil { return }
+        let previous = loadChain
+        let task = Task<Void, Error> {
+            await previous?.value
+            try await self.load(variant: wanted, onState: onState)
+        }
+        loadChain = Task { _ = try? await task.value }
+        try await task.value
+    }
+
+    private func load(variant wanted: String, onState: @escaping @Sendable (LoadState) -> Void) async throws {
+        if variant == wanted, kit != nil {
+            onState(.ready)
+            return
+        }
         if let kit {
             await kit.unloadModels()
             self.kit = nil
@@ -118,7 +135,7 @@ actor Transcriber {
         let results = try await kit.transcribe(audioArray: audio, decodeOptions: options)
         return results.flatMap { result in
             result.segments.map {
-                TranscriptSegment(start: $0.start, end: $0.end, text: Self.stripTokens($0.text))
+                TranscriptSegment(start: $0.start, end: $0.end, text: Self.stripTokens($0.text), compressionRatio: $0.compressionRatio)
             }
         }
     }

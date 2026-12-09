@@ -37,12 +37,18 @@ public enum ChineseText {
 public enum PromptBuilder {
     /// Text fed to Whisper as the "previous text" prompt. It biases spelling toward your
     /// vocabulary and, for Chinese, toward the chosen script and full punctuation.
-    public static func prompt(language: String, script: ChineseScript, vocabulary: [String]) -> String? {
+    ///
+    /// Chinese gets no prompt on the first few seconds of audio: on a 1–2 s window Whisper
+    /// tends to echo or loop on the prompt instead of transcribing.
+    public static let minChinesePromptSeconds: Float = 3
+
+    public static func prompt(language: String, script: ChineseScript, vocabulary: [String], audioSeconds: Float = .infinity) -> String? {
         let words = vocabulary
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         var parts: [String] = []
         if language == "zh" {
+            guard audioSeconds >= minChinesePromptSeconds else { return nil }
             parts.append(script == .simplified ? "以下是普通话的句子，使用简体中文和标点符号。" : "以下是普通話的句子，使用繁體中文和標點符號。")
             if !words.isEmpty { parts.append(words.joined(separator: "、") + "。") }
         } else if !words.isEmpty {

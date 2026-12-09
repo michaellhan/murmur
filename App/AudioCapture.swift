@@ -9,8 +9,10 @@ final class AudioCapture {
         var errorDescription: String? { "No microphone input available." }
     }
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private var converter: AVAudioConverter?
+    private var converterInput: AVAudioFormat?
+    private var configObserver: NSObjectProtocol?
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
 
     /// Called on the audio thread.
@@ -30,20 +32,35 @@ final class AudioCapture {
             self.stop()
             self.onInterrupted?()
         })
-        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            // Route changed (headphones, Bluetooth): the input format may differ, so rebuild the tap.
-            guard let self, self.isRunning else { return }
-            self.isRunning = false
-            do { try self.start() } catch { self.onInterrupted?() }
-        })
+        observeEngineConfiguration()
         observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.isRunning else { return }
+            // The old engine is dead after a media-services reset; build a new one.
+            guard let self else { return }
+            let wasRunning = self.isRunning
             self.isRunning = false
-            self.onInterrupted?()
+            self.engine = AVAudioEngine()
+            self.converter = nil
+            self.converterInput = nil
+            self.observeEngineConfiguration()
+            if wasRunning { self.onInterrupted?() }
         })
     }
 
-    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    private func observeEngineConfiguration() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            // Route changed (headphones, Bluetooth): restart so the tap picks up the new format.
+            guard let self, self.isRunning else { return }
+            self.engine.inputNode.removeTap(onBus: 0)
+            self.isRunning = false
+            do { try self.start() } catch { self.onInterrupted?() }
+        }
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+    }
 
     func start() throws {
         guard !isRunning else { return }
@@ -55,10 +72,11 @@ final class AudioCapture {
         let input = engine.inputNode
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else { throw CaptureError.noInput }
-        converter = AVAudioConverter(from: inFormat, to: outFormat)
 
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: inFormat) { [weak self] buffer, _ in
+        // format nil: use whatever the hardware delivers. Passing a format read a moment
+        // earlier crashes if the route changes in between. The converter follows the buffers.
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             self?.convert(buffer)
         }
         engine.prepare()
@@ -73,7 +91,12 @@ final class AudioCapture {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// Runs on the audio thread only.
     private func convert(_ buffer: AVAudioPCMBuffer) {
+        if converter == nil || converterInput != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: outFormat)
+            converterInput = buffer.format
+        }
         guard let converter else { return }
         let ratio = outFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64

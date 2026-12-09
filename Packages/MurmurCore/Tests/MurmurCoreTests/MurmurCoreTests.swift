@@ -70,35 +70,71 @@ final class StreamingConfirmerTests: XCTestCase {
         XCTAssertEqual(c.currentText, "Hello there.")
     }
 
-    func testConfirmsOlderSegmentsAndAdvances() {
+    func testConfirmsOnlyWhenTwoPassesAgree() {
         var c = StreamingConfirmer()
-        c.update(with: [
-            TranscriptSegment(start: 0, end: 2.0, text: " Hello there."),
-            TranscriptSegment(start: 2.0, end: 3.0, text: " How are"),
-        ], windowSamples: 48_000)
-        XCTAssertEqual(c.confirmedText, "Hello there.")
-        XCTAssertEqual(c.confirmedSamples, 32_000)
+        let first: [TranscriptSegment] = [
+            .init(start: 0, end: 2.0, text: " Hello there."),
+            .init(start: 2.0, end: 3.0, text: " How are"),
+        ]
+        c.update(with: first, windowSamples: 64_000)  // 4 s window
+        XCTAssertEqual(c.confirmedText, "", "a single pass never confirms")
         XCTAssertEqual(c.currentText, "Hello there. How are")
 
-        // Next window starts at 2.0s, so times are relative to that.
         c.update(with: [
-            TranscriptSegment(start: 0, end: 1.5, text: " How are you?"),
-            TranscriptSegment(start: 1.5, end: 2.5, text: " Good"),
-        ], windowSamples: 40_000)
-        XCTAssertEqual(c.confirmedText, "Hello there. How are you?")
-        XCTAssertEqual(c.confirmedSamples, 32_000 + 24_000)
+            .init(start: 0, end: 2.1, text: " Hello, there!"),
+            .init(start: 2.1, end: 3.6, text: " How are you?"),
+            .init(start: 3.6, end: 4.2, text: " Good"),
+        ], windowSamples: 72_000)
+        XCTAssertEqual(c.confirmedText, "Hello, there!")
+        XCTAssertEqual(c.confirmedSamples, 33_600)
+        XCTAssertEqual(c.currentText, "Hello, there! How are you? Good")
 
-        let final = c.finish(with: [TranscriptSegment(start: 0, end: 1.2, text: " Good, thanks.")])
-        XCTAssertEqual(final, "Hello there. How are you? Good, thanks.")
+        // Times now relative to 2.1 s. "How are you?" agrees with the re-based previous pass.
+        c.update(with: [
+            .init(start: 0, end: 1.5, text: " How are you?"),
+            .init(start: 1.5, end: 2.5, text: " Good, thanks."),
+        ], windowSamples: 64_000)
+        XCTAssertEqual(c.confirmedText, "Hello, there! How are you?")
+        XCTAssertEqual(c.confirmedSamples, 33_600 + 24_000)
+
+        let final = c.finish(with: [.init(start: 0, end: 1.2, text: " Good, thanks.")])
+        XCTAssertEqual(final, "Hello, there! How are you? Good, thanks.")
     }
 
-    func testNeverAdvancesPastWindow() {
+    func testDisagreementOrRecentSegmentsStayOpen() {
+        var c = StreamingConfirmer()
+        // Early garbage, then corrected: nothing is frozen.
+        c.update(with: [.init(start: 0, end: 1.0, text: "你继绣一下"), .init(start: 1.0, end: 1.2, text: "我")], windowSamples: 32_000)
+        c.update(with: [.init(start: 0, end: 1.0, text: "你明天下午"), .init(start: 1.0, end: 2.5, text: "有空吗")], windowSamples: 48_000)
+        XCTAssertEqual(c.confirmedText, "")
+        XCTAssertEqual(c.currentText, "你明天下午有空吗")
+
+        // Agreeing segment that ends within the stable margin of the window end stays open.
+        var d = StreamingConfirmer()
+        let segs: [TranscriptSegment] = [.init(start: 0, end: 2.6, text: " Hi."), .init(start: 2.6, end: 3, text: " So")]
+        d.update(with: segs, windowSamples: 48_000)
+        d.update(with: segs, windowSamples: 48_000)
+        XCTAssertEqual(d.confirmedText, "")
+    }
+
+    func testForcesConfirmationOnLongWindows() {
         var c = StreamingConfirmer()
         c.update(with: [
-            TranscriptSegment(start: 0, end: 30, text: " a"),
-            TranscriptSegment(start: 30, end: 31, text: " b"),
-        ], windowSamples: 16_000)
-        XCTAssertEqual(c.confirmedSamples, 16_000)
+            .init(start: 0, end: 30, text: " a"),
+            .init(start: 30, end: 31, text: " b"),
+        ], windowSamples: 16_000 * 21)
+        XCTAssertEqual(c.confirmedText, "a")
+        XCTAssertEqual(c.confirmedSamples, 16_000 * 21, "never advances past the window")
+    }
+
+    func testDropsLoopsAndHighCompression() {
+        XCTAssertTrue(Hallucination.isRepetitive("你先下午有后,你先下午有后,你先下午有后,你先下午有后"))
+        XCTAssertTrue(Hallucination.isRepetitive("晚晚晚晚晚晚晚晚晚"))
+        XCTAssertFalse(Hallucination.isRepetitive("你明天下午有空吗?我想我们可以去学校附近那家新开的餐厅吃午饭。"))
+        XCTAssertFalse(Hallucination.isRepetitive("ha ha ha"))
+        var c = StreamingConfirmer()
+        c.update(with: [.init(start: 0, end: 1, text: " ok ok ok", compressionRatio: 3.1)], windowSamples: 32_000)
+        XCTAssertEqual(c.currentText, "")
     }
 
     func testDropsJunkSegments() {
@@ -168,6 +204,7 @@ final class LanguageTests: XCTestCase {
     func testPrompt() {
         XCTAssertNil(PromptBuilder.prompt(language: "en", script: .simplified, vocabulary: []))
         XCTAssertEqual(PromptBuilder.prompt(language: "en", script: .simplified, vocabulary: ["Arav", " Thayer ", ""]), "Arav, Thayer.")
+        XCTAssertNil(PromptBuilder.prompt(language: "zh", script: .simplified, vocabulary: ["王伟"], audioSeconds: 1.5))
         let zh = PromptBuilder.prompt(language: "zh", script: .simplified, vocabulary: ["王伟"])!
         XCTAssertTrue(zh.hasPrefix("以下是普通话"))
         XCTAssertTrue(zh.hasSuffix("王伟。"))

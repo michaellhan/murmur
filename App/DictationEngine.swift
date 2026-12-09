@@ -62,7 +62,15 @@ final class DictationEngine: ObservableObject {
     private var lastCommandID: UUID?
     private var currentFinal: FinalText?
     private var applyingExternalSettings = false
-    private var loadTask: Task<Void, Never>?
+
+    /// Bumped whenever a dictation starts, is cancelled or the session ends. Every await in
+    /// the dictation path re-checks it, so a pass or stop that resumes late can't touch a
+    /// newer dictation's state.
+    private var generation = 0
+    /// Blocks a second start while the first is still awaiting the mic (permission prompt).
+    private var starting = false
+    /// Same idea for model loads: stale load tasks don't get to set the status.
+    private var loadGeneration = 0
 
     private static let maxUtterance: TimeInterval = 300
     private static let killsKey = "unexpectedKills"
@@ -84,7 +92,7 @@ final class DictationEngine: ObservableObject {
         recordUnexpectedKillIfNeeded()
 
         capture.onSamples = { [buffer] samples in buffer.append(samples) }
-        capture.onInterrupted = { [weak self] in self?.endSession(reason: "Mic interrupted") }
+        capture.onInterrupted = { [weak self] in self?.handleInterruption() }
 
         notifier.observe(MurmurIDs.commandNotification) { [weak self] in self?.handleCommand() }
         notifier.observe(MurmurIDs.settingsNotification) { [weak self] in self?.reloadExternalSettings() }
@@ -106,13 +114,16 @@ final class DictationEngine: ObservableObject {
 
     func loadModel() {
         let variant = settings.modelChoice.variant(fallbackActive: fallbackActive)
-        loadTask?.cancel()
-        loadTask = Task { [weak self] in
+        loadGeneration += 1
+        let myLoad = loadGeneration
+        Task { [weak self] in
             guard let self else { return }
             do {
+                // Transcriber serialises loads, so a newer request waits for this one and
+                // two models are never in memory together.
                 try await transcriber.ensureLoaded(variant: variant) { state in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
+                        guard let self, self.loadGeneration == myLoad else { return }
                         switch state {
                         case .downloading(let p): self.modelStatus = .downloading(p)
                         case .loading(let first): self.modelStatus = .preparing(firstTime: first)
@@ -121,14 +132,16 @@ final class DictationEngine: ObservableObject {
                         self.publish()
                     }
                 }
+                guard loadGeneration == myLoad else { return }
                 modelStatus = .ready(variant)
             } catch {
-                if Task.isCancelled { return }
+                guard loadGeneration == myLoad else { return }
                 modelStatus = .failed(error.localizedDescription)
                 // Large failed to load (usually memory): drop to the small model in auto mode.
                 if settings.modelChoice == .auto, !fallbackActive {
                     fallbackActive = true
                     loadModel()
+                    return
                 }
             }
             publish()
@@ -188,7 +201,6 @@ final class DictationEngine: ObservableObject {
             publish()
             return false
         }
-        errorMessage = nil
         UserDefaults.standard.set(true, forKey: Self.liveKey)
         phase = .live
         extendSession()
@@ -201,7 +213,7 @@ final class DictationEngine: ObservableObject {
     }
 
     func endSession(reason: String? = nil) {
-        loopTask?.cancel()
+        generation += 1
         loopTask = nil
         buffer.end()
         capture.stop()
@@ -213,6 +225,20 @@ final class DictationEngine: ObservableObject {
         sessionExpires = nil
         if let reason { errorMessage = reason }
         publish()
+    }
+
+    /// iOS took the mic (call, Siri, route failure). Keep what was already said.
+    private func handleInterruption() {
+        if phase == .recording || phase == .finishing {
+            Task {
+                if phase == .recording { await stopDictation() }
+                // A stop already in progress: let it deliver its text first.
+                while phase == .finishing { try? await Task.sleep(for: .milliseconds(100)) }
+                endSession(reason: "Mic was interrupted; what you'd said so far was kept.")
+            }
+        } else {
+            endSession(reason: phase == .idle ? nil : "Mic was interrupted.")
+        }
     }
 
     private func startHeartbeat() {
@@ -236,39 +262,52 @@ final class DictationEngine: ObservableObject {
     // MARK: Dictation
 
     func startDictation() async {
-        guard phase == .idle || phase == .live else { return }
+        guard !starting, phase == .idle || phase == .live else { return }
+        starting = true
+        defer { starting = false }
         guard await startSession() else { return }
+        guard phase == .live else { return }
+
+        generation += 1
+        let gen = generation
         buffer.begin()
         confirmer = StreamingConfirmer()
         language = LanguagePicker.fixedLanguage(for: settings.languageMode)
         utteranceStart = Date()
         partialText = ""
         currentFinal = nil
+        errorMessage = nil
         phase = .recording
         extendSession()
         publish()
-        loopTask = Task { [weak self] in await self?.streamLoop() }
+        loopTask = Task { [weak self] in await self?.streamLoop(gen) }
     }
 
     func stopDictation() async {
         guard phase == .recording else { return }
+        let gen = generation
         phase = .finishing
         publish()
         buffer.end()
+        // Let the in-flight pass finish rather than cancelling it: its result is still
+        // useful, and cancelling WhisperKit mid-pass only throws CancellationError.
         let loop = loopTask
         loopTask = nil
-        loop?.cancel()
         await loop?.value
+        guard gen == generation else { return }
 
         // First-run case: you stopped before the model finished loading. Wait for it.
         let waitStart = Date()
         while !modelStatus.isReady, Date().timeIntervalSince(waitStart) < 600 {
             if case .failed = modelStatus { break }
             try? await Task.sleep(for: .milliseconds(250))
+            guard gen == generation else { return }
             publish()
         }
 
-        let raw = await runPass(final: true) ?? confirmer.confirmedText
+        let passText = await runPass(final: true, gen: gen)
+        guard gen == generation else { return }
+        let raw = passText ?? confirmer.confirmedText
         let peak = AudioLevels.peakRMS(buffer.all())
         var text = peak < AudioLevels.speechRMS ? "" : Hallucination.filterFinal(raw, peakRMS: peak)
         text = ChineseText.normalize(text, to: settings.chineseScript)
@@ -276,9 +315,9 @@ final class DictationEngine: ObservableObject {
         var finalText = text
         if !text.isEmpty, settings.cleanupEnabled {
             publish(message: "Cleaning up…")
-            if let cleaned = await CleanupClient.clean(text, settings: settings) {
-                finalText = ChineseText.normalize(cleaned, to: settings.chineseScript)
-            }
+            let cleaned = await CleanupClient.clean(text, settings: settings)
+            guard gen == generation else { return }
+            if let cleaned { finalText = ChineseText.normalize(cleaned, to: settings.chineseScript) }
         }
 
         let final = FinalText(text: finalText)
@@ -296,7 +335,7 @@ final class DictationEngine: ObservableObject {
 
     func cancelDictation() {
         guard phase == .recording || phase == .finishing else { return }
-        loopTask?.cancel()
+        generation += 1
         loopTask = nil
         buffer.end()
         partialText = ""
@@ -305,11 +344,11 @@ final class DictationEngine: ObservableObject {
         publish()
     }
 
-    private func streamLoop() async {
+    private func streamLoop(_ gen: Int) async {
         var processed = 0
-        while !Task.isCancelled, phase == .recording {
+        while gen == generation, phase == .recording {
             try? await Task.sleep(for: .milliseconds(300))
-            if Task.isCancelled || phase != .recording { break }
+            guard gen == generation, phase == .recording else { break }
             if Date().timeIntervalSince(utteranceStart) > Self.maxUtterance {
                 Task { await self.stopDictation() }
                 break
@@ -322,7 +361,7 @@ final class DictationEngine: ObservableObject {
             // Re-run only once there's ~0.25 s of new audio.
             guard total - processed >= 4_000 else { continue }
             processed = total
-            if let text = await runPass(final: false) {
+            if let text = await runPass(final: false, gen: gen), gen == generation, phase == .recording {
                 partialText = ChineseText.normalize(text, to: settings.chineseScript)
                 publish()
             }
@@ -330,15 +369,26 @@ final class DictationEngine: ObservableObject {
     }
 
     /// One transcription pass over the not-yet-confirmed tail of the utterance.
-    /// Returns the full text so far (confirmed + open), or nil if nothing ran.
-    private func runPass(final: Bool) async -> String? {
+    /// Returns the full text so far (confirmed + open), or nil if nothing ran or the
+    /// dictation it belonged to is gone.
+    private func runPass(final: Bool, gen: Int) async -> String? {
         guard modelStatus.isReady else { return nil }
-        let all = buffer.count
         if language == nil {
-            // Auto mode: decide English vs Chinese once there's a second of speech.
-            guard all >= 16_000 || final else { return nil }
-            let probs = try? await transcriber.detectLanguage(buffer.slice(from: 0, limit: 16_000 * 30))
-            language = LanguagePicker.pick(mode: .auto, probabilities: probs)
+            // Auto mode: decide English vs Chinese once there's a second of actual speech
+            // (or now, if you've stopped).
+            let head = buffer.slice(from: 0, limit: 16_000 * 30)
+            let hasSpeech = head.count >= 16_000 && AudioLevels.peakRMS(head) >= AudioLevels.speechRMS
+            guard hasSpeech || final else { return nil }
+            do {
+                let probs = try await transcriber.detectLanguage(head)
+                guard gen == generation else { return nil }
+                language = LanguagePicker.pick(mode: .auto, probabilities: probs)
+            } catch {
+                guard gen == generation else { return nil }
+                // Only settle on a guess at the very end; mid-stream, try again next pass.
+                guard final else { return nil }
+                language = "en"
+            }
         }
         guard let language else { return nil }
 
@@ -350,17 +400,23 @@ final class DictationEngine: ObservableObject {
         // Skip passes over silence; they only invite hallucinations.
         if !final, AudioLevels.peakRMS(audio) < AudioLevels.speechRMS { return confirmer.currentText }
 
-        let base = PromptBuilder.prompt(language: language, script: settings.chineseScript, vocabulary: settings.vocabulary)
-        let context = String(confirmer.confirmedText.suffix(120))
-        let prompt = [base, context.isEmpty ? nil : context].compactMap { $0 }.joined(separator: " ")
+        // No confirmed-text context in the prompt: one bad early segment would then be
+        // fed back into every later pass.
+        let prompt = PromptBuilder.prompt(language: language, script: settings.chineseScript,
+                                          vocabulary: settings.vocabulary,
+                                          audioSeconds: Float(audio.count) / 16_000) ?? ""
 
         do {
             let segments = try await transcriber.transcribe(audio, language: language, prompt: prompt.isEmpty ? nil : prompt)
+            guard gen == generation, confirmer.confirmedSamples == start else { return nil }
             if final { return confirmer.finish(with: segments) }
             confirmer.update(with: segments, windowSamples: audio.count)
             return confirmer.currentText
         } catch {
-            errorMessage = "Transcription failed: \(error.localizedDescription)"
+            guard gen == generation else { return nil }
+            if !(error is CancellationError) {
+                errorMessage = "Transcription failed: \(error.localizedDescription)"
+            }
             return final ? confirmer.finish(with: []) : nil
         }
     }

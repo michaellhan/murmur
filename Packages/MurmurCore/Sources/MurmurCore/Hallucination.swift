@@ -29,6 +29,28 @@ public enum Hallucination {
         return false
     }
 
+    /// Decoder stuck in a loop: some 1–8 character unit repeated 4+ times in a row
+    /// ("晚晚晚晚…", "你先下午有后,你先下午有后,…").
+    public static func isRepetitive(_ text: String) -> Bool {
+        let chars = Array(text.filter { !$0.isWhitespace && !$0.isPunctuation })
+        guard chars.count >= 8 else { return false }
+        for unit in 1...8 where unit * 4 <= chars.count {
+            var run = 1
+            var i = unit
+            while i + unit <= chars.count {
+                if chars[i..<(i + unit)] == chars[(i - unit)..<i] {
+                    run += 1
+                    if run >= 4 { return true }
+                    i += unit
+                } else {
+                    run = 1
+                    i += 1
+                }
+            }
+        }
+        return false
+    }
+
     /// Phrases above only count when they're the whole utterance and the audio was
     /// quiet; "thank you" is a real thing people dictate. Use this for final text.
     public static func filterFinal(_ text: String, peakRMS: Float) -> String {
