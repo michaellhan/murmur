@@ -524,16 +524,15 @@ private final class KeyCap: UIView {
             }
             label.font = .systemFont(ofSize: GridMetrics.functionFont)
         case .mode:
-            // Both scripts on the key, the active one solid.
-            let on = UIColor.label, off = UIColor.secondaryLabel
-            let big = UIFont.systemFont(ofSize: 16, weight: .medium)
-            let small = UIFont.systemFont(ofSize: 12, weight: .regular)
+            // Both scripts on the key at one visual size (a Chinese character reads larger than
+            // Latin capitals at the same point size), the active one solid, the other dimmed.
+            let on = UIColor.label, off = UIColor.tertiaryLabel
+            let zh = UIFont.systemFont(ofSize: 13, weight: .regular)
+            let en = UIFont.systemFont(ofSize: 15, weight: .regular)
             let text = NSMutableAttributedString()
-            text.append(NSAttributedString(string: "中", attributes: [.font: labels.mode == .pinyin ? big : small,
-                                                                     .foregroundColor: labels.mode == .pinyin ? on : off]))
-            text.append(NSAttributedString(string: "/", attributes: [.font: small, .foregroundColor: off]))
-            text.append(NSAttributedString(string: "EN", attributes: [.font: labels.mode == .english ? big : small,
-                                                                      .foregroundColor: labels.mode == .english ? on : off]))
+            text.append(NSAttributedString(string: "中", attributes: [.font: zh, .foregroundColor: labels.mode == .pinyin ? on : off]))
+            text.append(NSAttributedString(string: "/", attributes: [.font: en, .foregroundColor: off]))
+            text.append(NSAttributedString(string: "EN", attributes: [.font: en, .foregroundColor: labels.mode == .english ? on : off]))
             label.attributedText = text
         case .space:
             // The system keyboard leaves its space bar blank in English.
@@ -566,7 +565,8 @@ private final class KeyCap: UIView {
         switch tone {
         case .letter, .function:
             backgroundColor = pressed ? function : letter
-            label.textColor = .label
+            // The 中/EN label colours each half itself; a plain text colour would flatten that.
+            if kind != .mode { label.textColor = .label }
             icon.tintColor = kind == .mic ? icon.tintColor : .label
         case .action:
             let cobalt = KeyCap.cobalt(for: traitCollection)

@@ -239,6 +239,9 @@ final class Typist: ObservableObject {
             lastCorrection = nil
         } else {
             if mode == .english { autocorrectCurrentWord() } else { lastCorrection = nil }
+            if autocorrectEnabled, !currentWord().isEmpty {
+                NextWords.learn(from: proxy.documentContextBeforeInput ?? "")
+            }
             proxy.insertText(" ")
             lastWasSpace = true
         }
@@ -275,7 +278,9 @@ final class Typist: ObservableObject {
         guard let proxy else { return }
         let word = currentWord()
         for _ in 0..<word.count { proxy.deleteBackward() }
-        proxy.insertText(suggestion.text + " ")
+        proxy.insertText(suggestion.text)
+        if autocorrectEnabled { NextWords.learn(from: proxy.documentContextBeforeInput ?? "") }
+        proxy.insertText(" ")
         if suggestion.kind == .literal { checker.ignoreWord(suggestion.text) }
         lastCorrection = nil
         lastWasSpace = true
@@ -337,6 +342,13 @@ final class Typist: ObservableObject {
         refreshSuggestions()
     }
 
+    /// Capitalize the start of sentences. Off by default to match the user's system keyboard
+    /// (Settings › General › Keyboard › Auto-Capitalization off), which a custom keyboard can't read.
+    static var autoCapitalize: Bool { UserDefaults.standard.bool(forKey: "autoCapitalize") }
+    /// Replace misspelled words on space. Off by default (the user's choice); fixes still show
+    /// as suggestions to tap.
+    static var autoCorrect: Bool { UserDefaults.standard.bool(forKey: "autoCorrect") }
+
     private func refreshAutoShift() {
         guard shift != .locked, layer == .letters else { return }
         guard mode == .english, let proxy else {
@@ -347,6 +359,7 @@ final class Typist: ObservableObject {
         let should: Bool
         switch proxy.autocapitalizationType {
         case .none: should = false
+        case _ where !Self.autoCapitalize: should = false
         case .allCharacters: should = true
         case .words: should = before.isEmpty || before.last!.isWhitespace
         default:
@@ -385,13 +398,28 @@ final class Typist: ObservableObject {
             return
         }
         let word = currentWord()
+        if word.isEmpty, autocorrectEnabled, layer == .letters {
+            // After a space (or in an empty field): guess the next word.
+            let before = proxy?.documentContextBeforeInput ?? ""
+            if before.isEmpty || before.last!.isWhitespace {
+                let sentenceStart = before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || ".!?".contains(before.trimmingCharacters(in: .whitespaces).last ?? " ")
+                suggestions = NextWords.predict(after: before).map {
+                    Suggestion(text: sentenceStart && Self.autoCapitalize ? $0.prefix(1).uppercased() + $0.dropFirst() : $0,
+                               kind: .completion)
+                }
+                return
+            }
+        }
         guard !word.isEmpty, word.allSatisfy({ $0.isASCII }) else {
             suggestions = []
             return
         }
         var out: [Suggestion] = []
         if autocorrectEnabled, let fix = correction(for: word) {
-            out = [Suggestion(text: word, kind: .literal), Suggestion(text: fix, kind: .correction)]
+            // With autocorrect off the fix is offered, not applied: a plain slot, no highlight.
+            out = [Suggestion(text: word, kind: .literal),
+                   Suggestion(text: fix, kind: Self.autoCorrect ? .correction : .completion)]
             if let alt = guesses(for: word).first(where: { $0 != fix }) {
                 out.append(Suggestion(text: alt, kind: .completion))
             }
@@ -452,7 +480,9 @@ final class Typist: ObservableObject {
         lastCorrection = nil
         guard autocorrectEnabled, let proxy else { return }
         let word = currentWord()
-        guard !word.isEmpty, let fix = correction(for: word), fix != word else { return }
+        // Text replacements (Settings › Keyboard) expand even with autocorrect off.
+        let fix = Self.autoCorrect ? correction(for: word) : lexicon[word.lowercased()]
+        guard !word.isEmpty, let fix, fix != word else { return }
         for _ in 0..<word.count { proxy.deleteBackward() }
         proxy.insertText(fix)
         lastCorrection = (word, fix)

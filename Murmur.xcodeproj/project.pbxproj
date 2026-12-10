@@ -36,6 +36,7 @@
 		8B00D7A48D5BCFCE49E44406 /* KeyboardLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8A8173E0684FE3AED21802 /* KeyboardLab.swift */; };
 		92E4016D915EA080EA0823A4 /* MurmurCore in Frameworks */ = {isa = PBXBuildFile; productRef = 28C97AFAD12C97F1810AA3F7 /* MurmurCore */; };
 		9A4598D784F4E2B68764EFD4 /* emoji.tsv in Resources */ = {isa = PBXBuildFile; fileRef = 9CD3425E2340FFEB1B5C227F /* emoji.tsv */; };
+		A408E71A22C9456EE6EC6D09 /* NextWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A267472628CA10EB038402A /* NextWords.swift */; };
 		B4300D8F149ADE89A1FA56FB /* Typist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B00E23460F58C426C9BFDF7 /* Typist.swift */; };
 		B985882F65ECCFEA28A216D2 /* Transcriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04715CFBFDBD6D384BCFEDB /* Transcriber.swift */; };
 		BA4D344761907646D9614FDE /* EmojiPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E66B9AF5ED95867CC50CE50 /* EmojiPanel.swift */; };
@@ -43,6 +44,7 @@
 		CDA5115B07439EF80A8BD03F /* KeysView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB6AFCC60AC929A46681AF4E /* KeysView.swift */; };
 		D2F24FA2F0BD7D7210401254 /* TextTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F1C387287220401B8C249E4 /* TextTarget.swift */; };
 		E8DC0DD91EE55110AA83A609 /* DetailViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 005294191E1FA5DD81AADF63 /* DetailViews.swift */; };
+		F8FAC9AA6BAD675B74363435 /* NextWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A267472628CA10EB038402A /* NextWords.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -76,6 +78,7 @@
 		1E66B9AF5ED95867CC50CE50 /* EmojiPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmojiPanel.swift; sourceTree = "<group>"; };
 		230918956E08E10AA621E3A3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		2C86A275130EBDF626DCE7ED /* KeyLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyLayout.swift; sourceTree = "<group>"; };
+		3A267472628CA10EB038402A /* NextWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextWords.swift; sourceTree = "<group>"; };
 		3B43457BC7F6109B363B070B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		5683F746248323D385E80F59 /* AudioCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCapture.swift; sourceTree = "<group>"; };
 		5F1C387287220401B8C249E4 /* TextTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextTarget.swift; sourceTree = "<group>"; };
@@ -197,6 +200,7 @@
 				2C86A275130EBDF626DCE7ED /* KeyLayout.swift */,
 				DB6AFCC60AC929A46681AF4E /* KeysView.swift */,
 				C01E3D62CD322B0FC73D899F /* MurmurKeyboard.entitlements */,
+				3A267472628CA10EB038402A /* NextWords.swift */,
 				5F1C387287220401B8C249E4 /* TextTarget.swift */,
 				D88FDE78DB60F08C21867986 /* TypingSurface.swift */,
 				9B00E23460F58C426C9BFDF7 /* Typist.swift */,
@@ -335,6 +339,7 @@
 				8B00D7A48D5BCFCE49E44406 /* KeyboardLab.swift in Sources */,
 				CDA5115B07439EF80A8BD03F /* KeysView.swift in Sources */,
 				65188A3884248B8E693D4C07 /* MurmurApp.swift in Sources */,
+				F8FAC9AA6BAD675B74363435 /* NextWords.swift in Sources */,
 				448A0331D53A337D71962D03 /* TextTarget.swift in Sources */,
 				B985882F65ECCFEA28A216D2 /* Transcriber.swift in Sources */,
 				0EBF06784324860A2AFB671E /* TypingSurface.swift in Sources */,
@@ -352,6 +357,7 @@
 				601461B10C67E87B3B13F988 /* KeyboardView.swift in Sources */,
 				30B6E5C442A23591EBAE77E0 /* KeyboardViewController.swift in Sources */,
 				167B90FCE3286C99A34C3BDD /* KeysView.swift in Sources */,
+				A408E71A22C9456EE6EC6D09 /* NextWords.swift in Sources */,
 				D2F24FA2F0BD7D7210401254 /* TextTarget.swift in Sources */,
 				519DC234DEA52F330E0ED902 /* TypingSurface.swift in Sources */,
 				B4300D8F149ADE89A1FA56FB /* Typist.swift in Sources */,
