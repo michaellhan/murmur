@@ -1,4 +1,4 @@
-// Renders Murmur's app icon: two staggered KTV lyric lines on cobalt, the second mid-fill.
+// Renders Murmur's app icon: a white microphone on flat cobalt.
 // Run: swift Design/make_icon.swift App/Assets.xcassets/AppIcon.appiconset/icon.png
 import CoreGraphics
 import Foundation
@@ -15,29 +15,50 @@ func color(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
             blue: CGFloat(hex & 0xff) / 255, alpha: a)
 }
+
 // Flat cobalt ground (iOS applies the corner mask).
 ctx.setFillColor(color(0x2B4BFF))
 ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
 
-let h: CGFloat = 132, gap: CGFloat = 84
-let top = (CGFloat(size) + h * 2 + gap) / 2   // y of line 1's top (CG origin is bottom-left)
-func bar(_ x0: CGFloat, _ x1: CGFloat, _ y: CGFloat) -> CGPath {
-    CGPath(roundedRect: CGRect(x: x0, y: y, width: x1 - x0, height: h), cornerWidth: h / 2, cornerHeight: h / 2, transform: nil)
-}
-// Line 1: sung, fully inked, left-aligned.
+// Work in top-left coordinates.
+ctx.translateBy(x: 0, y: CGFloat(size))
+ctx.scaleBy(x: 1, y: -1)
+
+let cx: CGFloat = 512
+let stroke: CGFloat = 58
+let top: CGFloat = 184           // capsule top; whole glyph spans ~178...852, centered
+let capW: CGFloat = 264, capH: CGFloat = 424
+
 ctx.setFillColor(color(0xFFFFFF))
-ctx.addPath(bar(172, 724, top - h)); ctx.fillPath()
-// Line 2: right-aligned, filled up to the wipe point, the rest still a guess.
-let l2 = bar(300, 852, top - h * 2 - gap)
-ctx.setFillColor(color(0xFFFFFF, 0.34))
-ctx.addPath(l2); ctx.fillPath()
-ctx.saveGState()
-ctx.addPath(l2); ctx.clip()
-ctx.setFillColor(color(0xFFFFFF))
-ctx.fill(CGRect(x: 300, y: 0, width: 300, height: CGFloat(size)))
-ctx.restoreGState()
+ctx.setStrokeColor(color(0xFFFFFF))
+ctx.setLineWidth(stroke)
+ctx.setLineCap(.round)
+
+// Capsule.
+ctx.addPath(CGPath(roundedRect: CGRect(x: cx - capW / 2, y: top, width: capW, height: capH),
+                   cornerWidth: capW / 2, cornerHeight: capW / 2, transform: nil))
+ctx.fillPath()
+
+// Holder: a U cradling the lower half of the capsule.
+let arcCenterY = top + capH - capW / 2       // level with the capsule's lower round end
+let r: CGFloat = capW / 2 + 92
+ctx.addArc(center: CGPoint(x: cx, y: arcCenterY), radius: r, startAngle: 0, endAngle: .pi, clockwise: false)
+ctx.move(to: CGPoint(x: cx + r, y: arcCenterY))
+ctx.addLine(to: CGPoint(x: cx + r, y: arcCenterY - 70))
+ctx.move(to: CGPoint(x: cx - r, y: arcCenterY))
+ctx.addLine(to: CGPoint(x: cx - r, y: arcCenterY - 70))
+ctx.strokePath()
+
+// Stem and base.
+let stemTop = arcCenterY + r
+let baseY = stemTop + 112
+ctx.move(to: CGPoint(x: cx, y: stemTop))
+ctx.addLine(to: CGPoint(x: cx, y: baseY))
+ctx.move(to: CGPoint(x: cx - 120, y: baseY))
+ctx.addLine(to: CGPoint(x: cx + 120, y: baseY))
+ctx.strokePath()
 
 let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil)!
 CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
 CGImageDestinationFinalize(dest)
-print("wrote \(out)")
+print("wrote \(out); glyph spans \(top)...\(baseY + stroke / 2)")
