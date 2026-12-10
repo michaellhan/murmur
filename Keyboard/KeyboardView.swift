@@ -55,12 +55,19 @@ struct KeyboardView: View {
         .padding(.bottom, 4)
     }
 
+    /// Lyric fill: settled words in cobalt, words Whisper may still change in grey.
+    private var previewText: Text {
+        let live = (model.displayPhase == .recording || model.displayPhase == .finishing) && !model.partialText.isEmpty
+        guard live else { return Text(model.statusText).foregroundStyle(.secondary) }
+        let (settled, open) = LyricSplit.split(model.partialText, stable: model.partialStable)
+        return Text(settled).foregroundStyle(KeyStyle.cobalt) + Text(open).foregroundStyle(KeyStyle.lyric)
+    }
+
     private var preview: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                Text(model.statusText)
-                    .font(.system(size: 16))
-                    .foregroundStyle(model.displayPhase == .recording && !model.partialText.isEmpty ? .primary : .secondary)
+                previewText
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -74,6 +81,8 @@ struct KeyboardView: View {
 }
 
 enum KeyStyle {
+    static let cobalt = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1) : UIColor(red: 0.169, green: 0.294, blue: 1, alpha: 1) })
+    static let lyric = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.55, green: 0.57, blue: 0.62, alpha: 1) : UIColor(red: 0.45, green: 0.47, blue: 0.52, alpha: 1) })
     static let primaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.42, alpha: 1) : .white })
     static let secondaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.28, alpha: 1) : UIColor(red: 0.67, green: 0.70, blue: 0.74, alpha: 1) })
     static let preview = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.18, alpha: 1) : UIColor(white: 1, alpha: 0.7) })
@@ -109,9 +118,8 @@ private struct MicButton: View {
 
     private var fill: Color {
         switch phase {
-        case .recording: return .red
-        case .finishing: return .gray
-        default: return .accentColor
+        case .finishing: return KeyStyle.lyric
+        default: return KeyStyle.cobalt
         }
     }
 }

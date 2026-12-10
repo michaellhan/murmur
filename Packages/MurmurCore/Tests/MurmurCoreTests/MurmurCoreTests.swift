@@ -326,3 +326,18 @@ final class CleanupTests: XCTestCase {
         XCTAssertNil(Cleanup.parse(rambling.data(using: .utf8)!, original: "short"))
     }
 }
+
+final class LyricSplitTests: XCTestCase {
+    func testBacksOffToWordBoundary() {
+        let n = LyricSplit.stableCount(previous: "Hey, are you free to...", current: "Hey, are you free tomorrow afternoon?")
+        XCTAssertEqual(LyricSplit.split("Hey, are you free tomorrow afternoon?", stable: n).0, "Hey, are you free ")
+    }
+    func testUnchangedTextIsAllStable() {
+        XCTAssertEqual(LyricSplit.stableCount(previous: "Sounds good.", current: "Sounds good."), 12)
+        XCTAssertEqual(LyricSplit.stableCount(previous: "", current: "Hi"), 0)
+    }
+    func testChineseSplitsPerCharacter() {
+        let n = LyricSplit.stableCount(previous: "你明天下午有后", current: "你明天下午有空吗")
+        XCTAssertEqual(n, 6)
+    }
+}

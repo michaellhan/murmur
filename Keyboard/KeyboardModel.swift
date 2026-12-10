@@ -6,6 +6,7 @@ import UIKit
 final class KeyboardModel: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var partialText = ""
+    @Published private(set) var partialStable = 0
     @Published private(set) var message: String?
     @Published private(set) var hasFullAccess = false
     @Published private(set) var languageMode: LanguageMode = .auto
@@ -33,7 +34,6 @@ final class KeyboardModel: ObservableObject {
     func appear() {
         guard let controller else { return }
         hasFullAccess = controller.hasFullAccess
-        showsGlobe = controller.needsInputModeSwitchKey
         store = hasFullAccess ? SharedStore.appGroup() : nil
         refreshReturnKey()
 
@@ -65,6 +65,15 @@ final class KeyboardModel: ObservableObject {
         refresh()
     }
 
+    /// needsInputModeSwitchKey crashes (unrecognized selector inside UIKit) if read before the
+    /// text document proxy is wired up, which on iOS 27 includes viewWillAppear. Read it at
+    /// layout time, as Apple's keyboard template does.
+    func refreshGlobe() {
+        guard let controller = inputController else { return }
+        let needs = controller.needsInputModeSwitchKey
+        if needs != showsGlobe { showsGlobe = needs }
+    }
+
     func disappear() {
         timer?.invalidate()
         timer = nil
@@ -84,6 +93,7 @@ final class KeyboardModel: ObservableObject {
         }
         phase = effective
         partialText = state.partialText
+        partialStable = state.partialStable ?? 0
         message = state.message
         // Covers coming back from the app bounce (new keyboard instance mid-recording) and
         // the app's own 5-minute auto-stop. Uses the raw phase: during the final pass after
@@ -169,7 +179,7 @@ final class KeyboardModel: ObservableObject {
 
     var statusText: String {
         if !hasFullAccess {
-            return "Turn on Allow Full Access: Settings → General → Keyboard → Keyboards → Murmur."
+            return "Turn on Allow Full Access: Settings › General › Keyboard › Keyboards › Murmur."
         }
         switch displayPhase {
         case .recording:
@@ -180,7 +190,7 @@ final class KeyboardModel: ObservableObject {
         case .live:
             return "Tap the mic and talk."
         case .idle:
-            return "Tap the mic — Murmur opens for a second to turn on the mic, then tap ◀ to come back."
+            return "Tap the mic. Murmur opens for a second; tap ◀ to come back."
         }
     }
 }

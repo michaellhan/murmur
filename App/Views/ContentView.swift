@@ -1,167 +1,254 @@
 import MurmurCore
 import SwiftUI
 
+/// Home: the transcript owns the screen, one mic below it, History and Settings in sheets.
 struct ContentView: View {
     @EnvironmentObject private var engine: DictationEngine
+    @State private var sheet: Sheet?
+
+    enum Sheet: String, Identifiable {
+        case history, settings
+        var id: String { rawValue }
+    }
+
+    private var showsBackStrip: Bool { engine.launchedFromKeyboard && engine.phase != .idle }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if engine.launchedFromKeyboard, engine.phase != .idle {
-                    GoBackBanner()
-                }
-                if let error = engine.errorMessage {
-                    Section {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                    }
-                }
-                StatusSection()
-                TryItSection()
-                SetupSection()
-                SettingsSection()
-                Section {
-                    NavigationLink {
-                        HistoryView()
-                    } label: {
-                        Label("History", systemImage: "clock.arrow.circlepath")
-                            .badge(engine.history.count)
-                    }
+        VStack(spacing: 0) {
+            if showsBackStrip { BackStrip() }
+            TopBar()
+            Stage()
+                .frame(maxHeight: .infinity)
+            StatusLine()
+                .padding(.horizontal, 24)
+                .padding(.bottom, 20)
+            MicControl()
+                .padding(.bottom, 28)
+            HStack(spacing: 12) {
+                BarButton(title: "History", symbol: "clock.arrow.circlepath",
+                          badge: engine.history.isEmpty ? nil : "\(engine.history.count)") { sheet = .history }
+                BarButton(title: "Settings", symbol: "slider.horizontal.3",
+                          badge: setupDone ? nil : "!") { sheet = .settings }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
+        }
+        .background(Color(.systemBackground))
+        .animation(.easeOut(duration: 0.25), value: showsBackStrip)
+        .sheet(item: $sheet) { which in
+            NavigationStack {
+                switch which {
+                case .history: HistoryView()
+                case .settings: SettingsView()
                 }
             }
-            .navigationTitle("Murmur")
+            .environmentObject(engine)
         }
+        #if DEBUG
+        .onAppear {
+            if let s = UserDefaults.standard.string(forKey: "demoSheet") { sheet = Sheet(rawValue: s) }
+        }
+        .preferredColorScheme(UserDefaults.standard.bool(forKey: "demoLight") ? .light : nil)
+        #endif
+    }
+
+    private var setupDone: Bool {
+        engine.micPermission == .granted && engine.keyboardPing?.hasFullAccess == true
     }
 }
 
-private struct GoBackBanner: View {
+// MARK: Top
+
+/// Shown when the keyboard bounced you here: points at iOS's ◀ back link.
+private struct BackStrip: View {
     var body: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Listening — go back to your app", systemImage: "waveform")
-                    .font(.headline)
-                Text("Tap ◀ in the top-left corner of the screen to return. Your words show up on the Murmur keyboard; tap the mic there when you're done.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 4)
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.up.left")
+                .font(.body.weight(.bold))
+            Text("Listening. Tap your app's name in the top-left corner to go back.")
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
-        .listRowBackground(Color.accentColor.opacity(0.15))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(Color.cobaltDeep)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
 
-private struct StatusSection: View {
+private struct TopBar: View {
     @EnvironmentObject private var engine: DictationEngine
 
     var body: some View {
-        Section("Status") {
-            HStack {
-                Image(systemName: engine.modelStatus.isReady ? "checkmark.circle.fill" : "cpu")
-                    .foregroundStyle(engine.modelStatus.isReady ? .green : .secondary)
-                Text(engine.modelStatus.label)
-                Spacer()
-            }
-            if case .downloading(let p) = engine.modelStatus {
-                ProgressView(value: p)
-            }
-            if case .preparing = engine.modelStatus {
-                ProgressView()
-            }
-            if case .failed = engine.modelStatus {
-                Button("Retry") { engine.loadModel() }
-            }
-            HStack {
-                Image(systemName: engine.phase == .idle ? "mic.slash" : "mic.fill")
-                    .foregroundStyle(engine.phase == .idle ? Color.secondary : Color.orange)
-                if engine.phase == .idle {
-                    Text("Mic session off")
-                } else if let expires = engine.sessionExpires {
-                    Text("Mic live · ends \(expires, style: .time)")
+        HStack {
+            Text("Murmur")
+                .font(.system(.title2, design: .rounded, weight: .heavy))
+            Spacer()
+            Menu {
+                Picker("Language", selection: $engine.settings.languageMode) {
+                    Text("Auto · English + 中文").tag(LanguageMode.auto)
+                    Text("English").tag(LanguageMode.english)
+                    Text("中文").tag(LanguageMode.chinese)
                 }
-                Spacer()
-                if engine.phase != .idle {
-                    Button("Stop") { engine.endSession() }
-                        .buttonStyle(.bordered)
-                }
+            } label: {
+                Text(languageLabel)
+                    .font(.subheadline.weight(.bold))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
             }
+            .accessibilityLabel("Language")
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .frame(minHeight: 52)
+    }
+
+    private var languageLabel: String {
+        switch engine.settings.languageMode {
+        case .auto: return "Auto · EN 中"
+        case .english: return "English"
+        case .chinese: return "中文"
         }
     }
 }
 
-private struct TryItSection: View {
+// MARK: Stage
+
+private struct Stage: View {
     @EnvironmentObject private var engine: DictationEngine
+    @State private var copied = false
 
     var body: some View {
-        Section("Try it here") {
-            HStack {
-                Button {
-                    Task {
-                        if engine.phase == .recording {
-                            await engine.stopDictation()
-                        } else {
-                            await engine.startDictation()
-                        }
-                    }
-                } label: {
-                    Label(engine.phase == .recording ? "Stop" : "Dictate",
-                          systemImage: engine.phase == .recording ? "stop.circle.fill" : "mic.circle.fill")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    content
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(engine.phase == .recording ? .red : .accentColor)
-                .disabled(engine.phase == .finishing)
-                if engine.phase == .finishing { ProgressView().padding(.leading, 8) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.top, 28)
+                .padding(.bottom, 12)
+                .id("end")
             }
-            if engine.phase == .recording {
-                Text(engine.partialText.isEmpty ? "Listening…" : engine.partialText)
-                    .foregroundStyle(engine.partialText.isEmpty ? .secondary : .primary)
-            } else if let final = engine.lastFinal, !final.isEmpty {
-                Text(final)
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: engine.partialText) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch engine.phase {
+        case .recording where !engine.partialText.isEmpty:
+            LyricText(text: engine.partialText, stable: engine.partialStable, live: true)
+        case .recording:
+            Placeholder(lines: ["Listening…", "我在听…"])
+        case .finishing:
+            LyricText(text: engine.partialText, stable: 0, live: true)
+                .opacity(0.8)
+        default:
+            if let final = engine.lastFinal, !final.isEmpty {
+                LyricText(text: final, stable: final.count, live: false)
                     .textSelection(.enabled)
-                Button("Copy") { UIPasteboard.general.string = final }
+                Button {
+                    UIPasteboard.general.string = final
+                    copied = true
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .onChange(of: final) { _, _ in copied = false }
+            } else if needsSetup {
+                SetupSteps()
+            } else {
+                Placeholder(lines: ["Tap the mic and talk.", "说吧，我在听。"])
+            }
+        }
+    }
+
+    private var needsSetup: Bool {
+        engine.micPermission != .granted || engine.keyboardPing?.hasFullAccess != true
+    }
+}
+
+/// Live text: settled words in the tint (inked once finished), words Whisper may still change in grey.
+struct LyricText: View {
+    let text: String
+    let stable: Int
+    let live: Bool
+
+    var body: some View {
+        let (settled, open) = LyricSplit.split(text, stable: stable)
+        (Text(settled).foregroundStyle(live ? Color.accentColor : Color.primary)
+            + Text(open).foregroundStyle(Color("Lyric")))
+            .font(.system(text.count > 220 ? .title2 : .largeTitle, design: .rounded, weight: .bold))
+            .lineSpacing(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.easeOut(duration: 0.18), value: stable)
+            .accessibilityLabel(text)
+    }
+}
+
+private struct Placeholder: View {
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(lines, id: \.self) {
+                Text($0)
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .foregroundStyle(Color("Lyric"))
             }
         }
     }
 }
 
-private struct SetupSection: View {
+/// First run: two steps, each with its own action.
+private struct SetupSteps: View {
     @EnvironmentObject private var engine: DictationEngine
 
-    private var keyboardReady: Bool { engine.keyboardPing?.hasFullAccess == true }
-
     var body: some View {
-        Section {
-            HStack {
-                step(done: engine.micPermission == .granted, title: "Microphone access")
-                Spacer()
+        VStack(alignment: .leading, spacing: 22) {
+            Text("Two steps,\nthen just talk.")
+                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+            step(1, title: "Microphone", done: engine.micPermission == .granted,
+                 detail: "Murmur listens only while the mic is on.",
+                 action: engine.micPermission == .undetermined ? "Allow" : "Open Settings") {
                 if engine.micPermission == .undetermined {
-                    Button("Allow") { Task { _ = await engine.requestMicPermission() } }
-                } else if engine.micPermission == .denied {
-                    Button("Open Settings") { openSettings() }
+                    Task { _ = await engine.requestMicPermission() }
+                } else {
+                    openSettings()
                 }
             }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    step(done: keyboardReady, title: "Murmur keyboard with Full Access")
-                    Spacer()
-                    if !keyboardReady {
-                        Button("Open Settings") { openSettings() }
-                    }
-                }
-                if !keyboardReady {
-                    Text("In Settings: Keyboards → turn on Murmur and Allow Full Access. Full Access lets the keyboard talk to this app; Murmur never sends what you type anywhere. Then open the keyboard once (🌐 key in any text field) so this shows ✓.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } header: {
-            Text("Setup")
+            step(2, title: "Murmur keyboard", done: engine.keyboardPing?.hasFullAccess == true,
+                 detail: "Keyboards › Add New Keyboard › Murmur, then Allow Full Access. Open it once in any text field.",
+                 action: "Open Settings", perform: openSettings)
         }
     }
 
-    private func step(done: Bool, title: String) -> some View {
-        Label(title, systemImage: done ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(done ? .primary : .secondary)
-            .symbolRenderingMode(.multicolor)
+    private func step(_ n: Int, title: String, done: Bool, detail: String, action: String,
+                      perform: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Image(systemName: done ? "checkmark.circle.fill" : "\(n).circle")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(done ? Color.accentColor : Color("Lyric"))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.headline)
+                if !done {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                    Button(action, action: perform)
+                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .padding(.top, 2)
+                }
+            }
+        }
     }
 
     private func openSettings() {
@@ -169,49 +256,154 @@ private struct SetupSection: View {
     }
 }
 
-private struct SettingsSection: View {
+// MARK: Status + mic
+
+private struct StatusLine: View {
     @EnvironmentObject private var engine: DictationEngine
 
     var body: some View {
-        Section("Settings") {
-            Picker("Language", selection: $engine.settings.languageMode) {
-                Text("Auto (English + 中文)").tag(LanguageMode.auto)
-                Text("English").tag(LanguageMode.english)
-                Text("中文").tag(LanguageMode.chinese)
+        VStack(spacing: 10) {
+            if let error = engine.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
             }
-            Picker("Chinese characters", selection: $engine.settings.chineseScript) {
-                Text("简体").tag(ChineseScript.simplified)
-                Text("繁體").tag(ChineseScript.traditional)
-            }
-            Picker("Model", selection: $engine.settings.modelChoice) {
-                ForEach(ModelChoice.allCases, id: \.self) { Text($0.displayName).tag($0) }
-            }
-            if engine.fallbackActive, engine.settings.modelChoice == .auto {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Using the Small model because iOS closed Murmur several times while it held the large one.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Try Large again") { engine.resetFallback() }
-                        .font(.footnote)
+            switch engine.modelStatus {
+            case .downloading(let p):
+                ProgressView(value: p) {
+                    Text("Downloading the speech model · \(Int(p * 100))%")
+                        .font(.footnote.weight(.semibold))
                 }
-            }
-            Picker("Mic stays live for", selection: $engine.settings.sessionMinutes) {
-                Text("1 minute").tag(1)
-                Text("5 minutes").tag(5)
-                Text("10 minutes").tag(10)
-                Text("30 minutes").tag(30)
-                Text("1 hour").tag(60)
-            }
-            NavigationLink {
-                VocabularyView()
-            } label: {
-                LabeledContent("Vocabulary", value: "\(engine.settings.vocabulary.count)")
-            }
-            NavigationLink {
-                CleanupSettingsView()
-            } label: {
-                LabeledContent("Claude cleanup", value: engine.settings.cleanupEnabled ? "On" : "Off")
+                .tint(.accentColor)
+            case .preparing(let first):
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(first ? "Preparing the model for this iPhone. First time only, a few minutes."
+                               : "Loading the model…")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            case .failed:
+                HStack {
+                    Text("The model didn't load.").font(.footnote.weight(.semibold))
+                    Button("Retry") { engine.loadModel() }.font(.footnote.weight(.bold))
+                }
+            case .idle, .ready:
+                sessionLine
             }
         }
+        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(.center)
     }
+
+    @ViewBuilder private var sessionLine: some View {
+        if engine.phase != .idle, let expires = engine.sessionExpires {
+            HStack(spacing: 6) {
+                Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+                Text("Mic on until \(expires, style: .time)")
+                Text("·").foregroundStyle(.tertiary)
+                Button("Turn off") { engine.endSession() }
+                    .fontWeight(.bold)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+        } else if case .ready(let v) = engine.modelStatus {
+            Text("\(DictationEngine.modelName(v)) model · on this iPhone")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct MicControl: View {
+    @EnvironmentObject private var engine: DictationEngine
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    private var recording: Bool { engine.phase == .recording }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Button {
+                Task {
+                    if recording { await engine.stopDictation() } else { await engine.startDictation() }
+                }
+            } label: {
+                ZStack {
+                    Circle()
+                        .stroke(Color.accentColor.opacity(0.25), lineWidth: 10)
+                        .frame(width: 112, height: 112)
+                        .scaleEffect(recording && pulse && !reduceMotion ? 1.12 : 1)
+                        .opacity(recording ? 1 : 0)
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 92, height: 92)
+                        .shadow(color: Color.accentColor.opacity(0.35), radius: 14, y: 6)
+                    if engine.phase == .finishing {
+                        ProgressView().tint(.white).controlSize(.large)
+                    } else {
+                        Image(systemName: recording ? "stop.fill" : "mic.fill")
+                            .font(.system(size: 34, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                }
+                .frame(width: 120, height: 120)
+            }
+            .buttonStyle(.plain)
+            .disabled(engine.phase == .finishing)
+            .accessibilityLabel(recording ? "Stop" : "Start dictation")
+
+            Text(label)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .onChange(of: recording) { _, on in
+            pulse = false
+            guard on else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulse = true }
+        }
+    }
+
+    private var label: String {
+        switch engine.phase {
+        case .recording: return "Tap to stop"
+        case .finishing: return "Finishing…"
+        default: return "Tap to talk"
+        }
+    }
+}
+
+private struct BarButton: View {
+    let title: String
+    let symbol: String
+    let badge: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                Text(title)
+                if let badge {
+                    Text(badge)
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                }
+            }
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 52)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .tint(.primary)
+    }
+}
+
+extension Color {
+    /// Fixed deep cobalt for white text on a filled strip (holds 4.5:1 in both appearances).
+    static let cobaltDeep = Color(red: 0.169, green: 0.294, blue: 1.0)
 }

@@ -17,7 +17,7 @@ struct VocabularyView: View {
                         .disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             } footer: {
-                Text("Names, places and jargon you use, in English or 中文. Murmur nudges Whisper toward these spellings. Keep it to what you actually say; a very long list can make results worse.")
+                Text("Names and words you say often, in English or 中文. Keep it short.")
             }
             Section {
                 ForEach(engine.settings.vocabulary, id: \.self) { Text($0) }
@@ -46,7 +46,7 @@ struct CleanupSettingsView: View {
             Section {
                 Toggle("Clean up with Claude", isOn: $engine.settings.cleanupEnabled)
             } footer: {
-                Text("After you stop, Claude removes filler words and fixes punctuation before the text is inserted. Adds about half a second with Haiku. If it's slow or fails, the raw transcript is inserted instead. Your words are sent to Anthropic's API only when this is on.")
+                Text("Removes filler words and fixes punctuation after you stop. Sends your words to Anthropic only while on.")
             }
             Section {
                 SecureField("sk-ant-…", text: $key)
@@ -60,7 +60,7 @@ struct CleanupSettingsView: View {
             } header: {
                 Text("Anthropic API key")
             } footer: {
-                Text("Create one at console.anthropic.com → API Keys. Stored in this iPhone's Keychain only.")
+                Text("From console.anthropic.com. Kept in this iPhone's Keychain.")
             }
             Section("Model") {
                 Picker("Model", selection: $engine.settings.cleanupModel) {
@@ -75,38 +75,138 @@ struct CleanupSettingsView: View {
     }
 }
 
+/// Settings sheet: a short fixed set, one plain line where a line is needed.
+struct SettingsView: View {
+    @EnvironmentObject private var engine: DictationEngine
+    @Environment(\.dismiss) private var dismiss
+
+    private var keyboardReady: Bool { engine.keyboardPing?.hasFullAccess == true }
+
+    var body: some View {
+        Form {
+            Section("Language") {
+                Picker("Listen for", selection: $engine.settings.languageMode) {
+                    Text("Auto · English + 中文").tag(LanguageMode.auto)
+                    Text("English").tag(LanguageMode.english)
+                    Text("中文").tag(LanguageMode.chinese)
+                }
+                Picker("Chinese characters", selection: $engine.settings.chineseScript) {
+                    Text("简体").tag(ChineseScript.simplified)
+                    Text("繁體").tag(ChineseScript.traditional)
+                }
+                .pickerStyle(.segmented)
+                NavigationLink {
+                    VocabularyView()
+                } label: {
+                    LabeledContent("Vocabulary", value: engine.settings.vocabulary.isEmpty ? "None" : "\(engine.settings.vocabulary.count)")
+                }
+            }
+
+            Section {
+                Picker("Mic stays on for", selection: $engine.settings.sessionMinutes) {
+                    Text("1 min").tag(1)
+                    Text("5 min").tag(5)
+                    Text("10 min").tag(10)
+                    Text("30 min").tag(30)
+                    Text("1 hour").tag(60)
+                }
+                Picker("Model", selection: $engine.settings.modelChoice) {
+                    Text("Auto").tag(ModelChoice.auto)
+                    ForEach(ModelChoice.allCases.filter { $0 != .auto }, id: \.self) { Text($0.displayName).tag($0) }
+                }
+                if engine.fallbackActive, engine.settings.modelChoice == .auto {
+                    Button("Using Small after iOS closed Murmur. Try Large again") { engine.resetFallback() }
+                        .font(.footnote)
+                }
+                NavigationLink {
+                    CleanupSettingsView()
+                } label: {
+                    LabeledContent("Claude cleanup", value: engine.settings.cleanupEnabled ? "On" : "Off")
+                }
+            } header: {
+                Text("Dictation")
+            } footer: {
+                Text("Mic stays on so the keyboard can start without opening Murmur again.")
+            }
+
+            Section("Setup") {
+                status("Microphone", ok: engine.micPermission == .granted)
+                status("Keyboard with Full Access", ok: keyboardReady)
+                if engine.micPermission != .granted || !keyboardReady {
+                    Button("Open iPhone Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                }
+            }
+
+            Section {
+            } footer: {
+                Text("Speech is turned into text on this iPhone. Nothing leaves it unless Claude cleanup is on.")
+            }
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+        }
+    }
+
+    private func status(_ title: String, ok: Bool) -> some View {
+        LabeledContent(title) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(ok ? Color.accentColor : .orange)
+        }
+    }
+}
+
 struct HistoryView: View {
     @EnvironmentObject private var engine: DictationEngine
+    @Environment(\.dismiss) private var dismiss
     @State private var copied: UUID?
+    @State private var confirmClear = false
 
     var body: some View {
         List {
-            if engine.history.isEmpty {
-                Text("Nothing yet. Your last \(History.limit) dictations show up here.")
-                    .foregroundStyle(.secondary)
-            }
             ForEach(engine.history) { entry in
                 Button {
                     UIPasteboard.general.string = entry.text
-                    copied = entry.id
+                    withAnimation { copied = entry.id }
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(entry.text).foregroundStyle(.primary)
-                        HStack {
-                            Text(entry.createdAt, style: .relative)
-                            if copied == entry.id { Text("· Copied") }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(entry.text)
+                            .font(.system(.body, design: .rounded, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        HStack(spacing: 4) {
+                            Text(entry.createdAt, format: .relative(presentation: .named))
+                            if copied == entry.id {
+                                Text("· Copied").foregroundStyle(Color.accentColor).fontWeight(.semibold)
+                            }
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
+                    .padding(.vertical, 4)
                 }
             }
             .onDelete { engine.deleteHistory(at: $0) }
         }
+        .overlay {
+            if engine.history.isEmpty {
+                ContentUnavailableView("Nothing yet", systemImage: "text.bubble",
+                                       description: Text("Your last \(History.limit) dictations land here. Tap one to copy it."))
+            }
+        }
+        .confirmationDialog("Clear all history?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear History", role: .destructive) { engine.clearHistory() }
+        }
         .navigationTitle("History")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             if !engine.history.isEmpty {
-                Button("Clear", role: .destructive) { engine.clearHistory() }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Clear", role: .destructive) { confirmClear = true }
+                }
             }
         }
     }

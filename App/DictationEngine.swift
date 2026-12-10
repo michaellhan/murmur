@@ -28,6 +28,8 @@ final class DictationEngine: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var partialText = ""
+    /// Leading characters of `partialText` two passes agreed on (lyric fill).
+    @Published private(set) var partialStable = 0
     @Published private(set) var lastFinal: String?
     @Published private(set) var modelStatus: ModelStatus = .idle
     @Published private(set) var sessionExpires: Date?
@@ -98,8 +100,48 @@ final class DictationEngine: ObservableObject {
         notifier.observe(MurmurIDs.settingsNotification) { [weak self] in self?.reloadExternalSettings() }
 
         publish()
+        #if DEBUG
+        if let demo = UserDefaults.standard.string(forKey: "demo") {
+            applyDemo(demo)
+            return
+        }
+        #endif
         loadModel()
     }
+
+    #if DEBUG
+    /// Screenshot states for design review: launch with `-demo home|live|setup|download`.
+    private func applyDemo(_ name: String) {
+        modelStatus = .ready(ModelChoice.largeVariant)
+        micPermission = .granted
+        keyboardPing = KeyboardPing(hasFullAccess: true)
+        switch name {
+        case "live":
+            phase = .recording
+            launchedFromKeyboard = true
+            sessionExpires = Date().addingTimeInterval(540)
+            partialText = "Hey, are you free tomorrow afternoon? I was thinking we could grab lunch at that new place near Thayer"
+            partialStable = 61
+        case "zh":
+            phase = .recording
+            sessionExpires = Date().addingTimeInterval(540)
+            partialText = "你明天下午有空吗？我想我们可以去学校附近那家新开的餐厅"
+            partialStable = 17
+        case "setup":
+            micPermission = .undetermined
+            keyboardPing = nil
+            modelStatus = .downloading(0.42)
+            history = []
+        default:
+            lastFinal = "Running ten minutes late, save me a seat. 我马上到！"
+            history = [
+                HistoryEntry(text: "Running ten minutes late, save me a seat. 我马上到！"),
+                HistoryEntry(text: "你明天下午有空吗？我想我们可以去学校附近那家新开的餐厅吃午饭。"),
+                HistoryEntry(text: "Can you send me the notes from Thayer Street before class?"),
+            ]
+        }
+    }
+    #endif
 
     // MARK: Model
 
@@ -222,6 +264,7 @@ final class DictationEngine: ObservableObject {
         UserDefaults.standard.set(false, forKey: Self.liveKey)
         phase = .idle
         partialText = ""
+        partialStable = 0
         sessionExpires = nil
         if let reason { errorMessage = reason }
         publish()
@@ -275,6 +318,7 @@ final class DictationEngine: ObservableObject {
         language = LanguagePicker.fixedLanguage(for: settings.languageMode)
         utteranceStart = Date()
         partialText = ""
+        partialStable = 0
         currentFinal = nil
         errorMessage = nil
         phase = .recording
@@ -328,6 +372,7 @@ final class DictationEngine: ObservableObject {
             store.writeHistory(history)
         }
         partialText = ""
+        partialStable = 0
         phase = capture.isRunning ? .live : .idle
         extendSession()
         publish()
@@ -339,6 +384,7 @@ final class DictationEngine: ObservableObject {
         loopTask = nil
         buffer.end()
         partialText = ""
+        partialStable = 0
         phase = capture.isRunning ? .live : .idle
         extendSession()
         publish()
@@ -362,7 +408,9 @@ final class DictationEngine: ObservableObject {
             guard total - processed >= 4_000 else { continue }
             processed = total
             if let text = await runPass(final: false, gen: gen), gen == generation, phase == .recording {
-                partialText = ChineseText.normalize(text, to: settings.chineseScript)
+                let next = ChineseText.normalize(text, to: settings.chineseScript)
+                partialStable = LyricSplit.stableCount(previous: partialText, current: next)
+                partialText = next
                 publish()
             }
         }
@@ -455,6 +503,9 @@ final class DictationEngine: ObservableObject {
     }
 
     func refreshKeyboardPing() {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "demo") != nil { return }
+        #endif
         keyboardPing = store.keyboardPing
         micPermission = AVAudioApplication.shared.recordPermission
     }
@@ -479,6 +530,7 @@ final class DictationEngine: ObservableObject {
             phase: phase,
             heartbeat: capture.isRunning ? Date() : .distantPast,
             partialText: partialText,
+            partialStable: partialStable,
             final: currentFinal,
             message: msg,
             language: language,

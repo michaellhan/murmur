@@ -31,6 +31,11 @@ final class KeyboardViewController: UIInputViewController {
         model.appear()
     }
 
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        model.refreshGlobe()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         model.disappear()

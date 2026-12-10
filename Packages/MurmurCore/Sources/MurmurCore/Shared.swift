@@ -45,6 +45,8 @@ public struct SharedState: Codable, Equatable, Sendable {
     /// Refreshed about once a second while the app is running a mic session.
     public var heartbeat: Date
     public var partialText: String
+    /// Leading characters of `partialText` that Whisper has settled on (lyric fill).
+    public var partialStable: Int?
     public var final: FinalText?
     /// Short status line for the keyboard, e.g. "Loading model…".
     public var message: String?
@@ -55,6 +57,7 @@ public struct SharedState: Codable, Equatable, Sendable {
         phase: Phase = .idle,
         heartbeat: Date = .distantPast,
         partialText: String = "",
+        partialStable: Int? = nil,
         final: FinalText? = nil,
         message: String? = nil,
         language: String? = nil,
@@ -63,6 +66,7 @@ public struct SharedState: Codable, Equatable, Sendable {
         self.phase = phase
         self.heartbeat = heartbeat
         self.partialText = partialText
+        self.partialStable = partialStable
         self.final = final
         self.message = message
         self.language = language
