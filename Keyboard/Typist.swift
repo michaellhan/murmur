@@ -56,10 +56,13 @@ final class Typist: ObservableObject {
     }
 
     private var proxy: TextTarget? { target }
-    var language: String {
-        let preferred = UITextChecker.availableLanguages.first { $0.hasPrefix("en") }
-        return UITextChecker.availableLanguages.contains("en_US") ? "en_US" : (preferred ?? "en_US")
-    }
+    /// Asked several times per keystroke, so looked up once.
+    var language: String { Self.checkerLanguage }
+    private static let checkerLanguage: String = {
+        let available = UITextChecker.availableLanguages
+        let preferred = available.first { $0.hasPrefix("en") }
+        return available.contains("en_US") ? "en_US" : (preferred ?? "en_US")
+    }()
 
     var keyboardType: UIKeyboardType { proxy?.keyboardType ?? .default }
 
@@ -375,10 +378,20 @@ final class Typist: ObservableObject {
         (proxy?.documentContextBeforeInput ?? "") + composer.pickedText
     }
 
+    /// After a keystroke: shift now (the next key depends on it), suggestions a moment later.
+    /// The spell checker is the slowest thing a keystroke triggers, so it runs after the
+    /// character has gone to the app and the key has redrawn, once per burst of changes.
     private func refreshContext() {
         refreshAutoShift()
-        refreshSuggestions()
+        guard !suggestionsScheduled else { return }
+        suggestionsScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.suggestionsScheduled = false
+            self.refreshSuggestions()
+        }
     }
+    private var suggestionsScheduled = false
 
     /// Capitalize the start of sentences. Off by default to match the user's system keyboard
     /// (Settings › General › Keyboard › Auto-Capitalization off), which a custom keyboard can't read.
@@ -393,6 +406,7 @@ final class Typist: ObservableObject {
             if shift == .on, mode == .pinyin { shift = .off }
             return
         }
+        guard Self.autoCapitalize || shift == .on else { return }
         let before = proxy.documentContextBeforeInput ?? ""
         let should: Bool
         switch proxy.autocapitalizationType {
@@ -405,7 +419,8 @@ final class Typist: ObservableObject {
             should = trimmed.isEmpty || before.hasSuffix("\n")
                 || (before.last?.isWhitespace == true && [".", "!", "?"].contains(trimmed.last.map(String.init) ?? ""))
         }
-        shift = should ? .on : .off
+        let next: ShiftState = should ? .on : .off
+        if next != shift { shift = next }
     }
 
     private var autocorrectEnabled: Bool {
@@ -431,9 +446,13 @@ final class Typist: ObservableObject {
     }
 
     private func refreshSuggestions() {
+        let next = computeSuggestions()
+        if next != suggestions { suggestions = next }
+    }
+
+    private func computeSuggestions() -> [Suggestion] {
         guard mode == .english, layer == .letters || !currentWord().isEmpty else {
-            suggestions = []
-            return
+            return []
         }
         let word = currentWord()
         if word.isEmpty, autocorrectEnabled, layer == .letters {
@@ -442,23 +461,22 @@ final class Typist: ObservableObject {
             if before.isEmpty || before.last!.isWhitespace {
                 let sentenceStart = before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || ".!?".contains(before.trimmingCharacters(in: .whitespaces).last ?? " ")
-                suggestions = NextWords.predict(after: before).map {
+                return NextWords.predict(after: before).map {
                     Suggestion(text: sentenceStart && Self.autoCapitalize ? $0.prefix(1).uppercased() + $0.dropFirst() : $0,
                                kind: .completion)
                 }
-                return
             }
         }
         guard !word.isEmpty, word.allSatisfy({ $0.isASCII }) else {
-            suggestions = []
-            return
+            return []
         }
         var out: [Suggestion] = []
-        if autocorrectEnabled, let fix = correction(for: word) {
+        var list: [String]?
+        if autocorrectEnabled, let fix = correction(for: word, guesses: &list) {
             // With autocorrect off the fix is offered, not applied: a plain slot, no highlight.
             out = [Suggestion(text: word, kind: .literal),
                    Suggestion(text: fix, kind: Self.autoCorrect ? .correction : .completion)]
-            if let alt = guesses(for: word).first(where: { $0 != fix }) {
+            if let alt = (list ?? guesses(for: word)).first(where: { $0 != fix }) {
                 out.append(Suggestion(text: alt, kind: .completion))
             }
         } else {
@@ -473,7 +491,7 @@ final class Typist: ObservableObject {
             }
             if out.count == 1 { out = [] }
         }
-        suggestions = out
+        return out
     }
 
     private func guesses(for word: String) -> [String] {
@@ -499,6 +517,12 @@ final class Typist: ObservableObject {
 
     /// What the word should become when space is pressed, or nil to leave it.
     private func correction(for word: String) -> String? {
+        var list: [String]?
+        return correction(for: word, guesses: &list)
+    }
+
+    /// `guesses` receives the spell checker's guesses if they were looked up (they're slow).
+    private func correction(for word: String, guesses list: inout [String]?) -> String? {
         if let expansion = lexicon[word.lowercased()] { return expansion }
         let lower = word.lowercased()
         if let fixed = Self.contractions[lower] { return matchCase(fixed, to: word) }
@@ -508,7 +532,8 @@ final class Typist: ObservableObject {
         let range = NSRange(location: 0, length: (word as NSString).length)
         let miss = checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false, language: language)
         guard miss.location != NSNotFound else { return nil }
-        guard let best = guesses(for: word).first else { return nil }
+        list = guesses(for: word)
+        guard let best = list?.first else { return nil }
         let plain = best.lowercased().replacingOccurrences(of: "'", with: "")
         guard plain == lower || Self.editDistance(best.lowercased(), lower) <= (word.count > 4 ? 2 : 1) else { return nil }
         return best

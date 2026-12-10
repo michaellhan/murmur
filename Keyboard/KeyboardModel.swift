@@ -113,10 +113,12 @@ final class KeyboardModel: ObservableObject {
                 || (pending == .cancel && effective != .recording && effective != .finishing)
             if caughtUp { self.pending = nil }
         }
-        phase = effective
-        partialText = state.partialText
-        partialStable = state.partialStable ?? 0
-        message = state.message
+        // Assign only on change: every @Published write redraws the whole keyboard, and this
+        // runs twice a second (and setting an equal value still counts as a change).
+        if phase != effective { phase = effective }
+        if partialText != state.partialText { partialText = state.partialText }
+        if partialStable != (state.partialStable ?? 0) { partialStable = state.partialStable ?? 0 }
+        if message != state.message { message = state.message }
         // Covers coming back from the app bounce (new keyboard instance mid-recording) and
         // the app's own 5-minute auto-stop. Uses the raw phase: during the final pass after
         // an interruption the heartbeat is gone but the text is still coming.
@@ -192,15 +194,18 @@ final class KeyboardModel: ObservableObject {
     }
 
 
+    /// Called on every text change, so it only publishes when the label really changes.
     func refreshReturnKey() {
+        let label: String
         switch proxy?.returnKeyType ?? .default {
-        case .send: returnLabel = "send"
-        case .search, .google, .yahoo: returnLabel = "search"
-        case .go, .route, .join: returnLabel = "go"
-        case .done: returnLabel = "done"
-        case .next: returnLabel = "next"
-        default: returnLabel = "return"
+        case .send: label = "send"
+        case .search, .google, .yahoo: label = "search"
+        case .go, .route, .join: label = "go"
+        case .done: label = "done"
+        case .next: label = "next"
+        default: label = "return"
         }
+        if label != returnLabel { returnLabel = label }
     }
 
     var displayPhase: Phase {

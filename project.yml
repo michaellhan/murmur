@@ -99,3 +99,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mhan.murmur.keyboard
         APPLICATION_EXTENSION_API_ONLY: YES
+      configs:
+        # The keyboard is installed from Debug builds; unoptimized it lags behind fast typing.
+        Debug:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+          SWIFT_COMPILATION_MODE: wholemodule
+          ENABLE_DEBUG_DYLIB: NO
