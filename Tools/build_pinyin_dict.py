@@ -5,7 +5,9 @@ compact pinyin.tsv: one line per word, "syllables<TAB>word<TAB>frequency", sorte
 Usage: build_pinyin_dict.py rawdict_utf16_65105_freq.txt Keyboard/Resources/pinyin.tsv
 
 Source: android.googlesource.com/platform/packages/inputmethods/PinyinIME, jni/data/.
-Entries flagged 1 (rare characters outside GB2312) are dropped.
+Entries flagged 1 (rare characters outside GB2312) are dropped, and so are the bare-nasal
+interjection readings (n, ng, m, hm, hng): as one-letter "syllables" they swamp initials-only
+input ("nhm" -> 嗯还没), and 嗯/唔/哼 stay reachable as en/wu/heng.
 """
 import sys
 
@@ -17,6 +19,8 @@ with open(src, encoding="utf-16") as f:
         if len(parts) < 4 or parts[2] != "0":
             continue
         word, freq, sylls = parts[0], float(parts[1]), " ".join(parts[3:])
+        if set(parts[3:]) & {"n", "ng", "m", "hm", "hng"}:
+            continue
         key = (sylls, word)
         best[key] = max(best.get(key, 0.0), freq)
 

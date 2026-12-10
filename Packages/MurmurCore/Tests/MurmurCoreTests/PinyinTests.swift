@@ -41,6 +41,29 @@ final class PinyinTests: XCTestCase {
         XCTAssertTrue(top("zg", 5).contains("中国"), "\(top("zg", 5))")
     }
 
+    func testInitialsSentence() {
+        XCTAssertEqual(top("nhm"), ["你好吗"])
+        XCTAssertEqual(top("dbq"), ["对不起"])
+        XCTAssertEqual(top("hhxx"), ["好好学习"])
+        XCTAssertEqual(top("zmyl"), ["怎么样了"])
+        XCTAssertEqual(top("wxhn"), ["我喜欢你"])
+        // Close calls: among the first three.
+        for (input, want) in [("wzdl", "我知道了"), ("wbzd", "我不知道"), ("xxn", "谢谢你"), ("tbl", "太棒了")] {
+            XCTAssertTrue(top(input, 3).contains(want), "\(input): \(top(input, 3))")
+        }
+        // Initials only make up whole-input guesses; full spellings still win when typed.
+        XCTAssertEqual(top("nihaoma"), ["你好吗"])
+        XCTAssertEqual(top("woxiangchifan"), ["我想吃饭"])
+    }
+
+    func testInitialsSpeed() {
+        let start = Date()
+        for input in ["wysjl", "jttqhh", "wmmtjqcfb", "jintiantianqihenhaowomenqupashanba"] {
+            _ = Self.dict.candidates(for: input)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+    }
+
     func testApostropheBreak() {
         XCTAssertEqual(top("xi'an"), ["西安"])
         XCTAssertTrue(top("xian", 5).contains("先"))

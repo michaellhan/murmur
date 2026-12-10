@@ -41,6 +41,8 @@ public final class PinyinDictionary: @unchecked Sendable {
     ]
     private static let abbreviationPenalty: Float = 6
     private static let partialPenalty: Float = 2
+    /// How many whole-input sentence guesses lead the candidate bar.
+    static let sentenceCount = 3
 
     /// Parses lines of "syllables<TAB>word<TAB>frequency", syllables separated by spaces.
     public init(tsv: String) {
@@ -128,11 +130,15 @@ public final class PinyinDictionary: @unchecked Sendable {
             out.append(PinyinCandidate(text: text, consumed: consumed))
         }
 
+        // Multi-word guesses for the whole input, best first; one dictionary word covering all
+        // of it goes ahead of any guess it outscores.
         let full = input.raw.count
         let bestWhole = ranked.first { $0.consumed == full }
-        if let sentence = sentence(for: input), sentence.words > 1 {
-            if let bestWhole, bestWhole.score - logTotal >= sentence.score {
+        var wholeAdded = false
+        for sentence in sentences(for: input, keep: Self.sentenceCount) where sentence.words > 1 {
+            if !wholeAdded, let bestWhole, bestWhole.score - logTotal >= sentence.score {
                 add(bestWhole.text, full)
+                wholeAdded = true
             }
             add(sentence.text, full)
         }
@@ -263,36 +269,56 @@ public final class PinyinDictionary: @unchecked Sendable {
         boost[words[entry]] ?? 0
     }
 
-    /// The likeliest run of words covering all of the input (no initials-only syllables).
-    private func sentence(for input: Input) -> (text: String, words: Int, score: Float)? {
+    /// The likeliest runs of words covering all of the input, best first (up to `keep`). Syllables
+    /// may be typed as initials ("wysjl" → 我要睡觉了); each costs `abbreviationPenalty`, so full
+    /// spellings win when they are typed.
+    private func sentences(for input: Input, keep: Int) -> [(text: String, words: Int, score: Float)] {
+        struct Path {
+            let score: Float
+            let from: Int
+            let rank: Int
+            let entry: Int
+        }
         let n = input.letters.count
-        var best = [Float](repeating: -.infinity, count: n + 1)
-        var back = [(from: Int, entry: Int)?](repeating: nil, count: n + 1)
-        best[0] = 0
-        for i in 0..<n where best[i] > -.infinity {
-            // Keep the strongest match per end position.
-            var top: [Int: Match] = [:]
-            for m in matches(in: input, from: i, allowAbbreviation: false) {
-                let s = m.score + bonus(m.entry)
-                if let cur = top[m.end], cur.score >= s { continue }
-                top[m.end] = Match(entry: m.entry, end: m.end, score: s)
+        let beam = keep + 2
+        var paths = [[Path]](repeating: [], count: n + 1)
+        paths[0] = [Path(score: 0, from: -1, rank: -1, entry: -1)]
+        for i in 0..<n where !paths[i].isEmpty {
+            // The strongest few words per end position.
+            var top: [Int: [Match]] = [:]
+            for m in matches(in: input, from: i, allowAbbreviation: true) {
+                top[m.end, default: []].append(
+                    Match(entry: m.entry, end: m.end, score: m.score + bonus(m.entry)))
             }
-            for (end, m) in top {
-                let s = best[i] + m.score - logTotal
-                if s > best[end] {
-                    best[end] = s
-                    back[end] = (i, m.entry)
+            for (end, ms) in top {
+                let words = ms.sorted { $0.score > $1.score }.prefix(beam)
+                var next = paths[end]
+                for (rank, p) in paths[i].enumerated() {
+                    for m in words {
+                        next.append(Path(score: p.score + m.score - logTotal,
+                                         from: i, rank: rank, entry: m.entry))
+                    }
                 }
+                next.sort { $0.score > $1.score }
+                paths[end] = Array(next.prefix(beam))
             }
         }
-        guard best[n] > -.infinity else { return nil }
-        var parts: [String] = []
-        var j = n
-        while j > 0, let step = back[j] {
-            parts.append(words[step.entry])
-            j = step.from
+
+        var out: [(text: String, words: Int, score: Float)] = []
+        var seen = Set<String>()
+        for final in paths[n] {
+            var parts: [String] = []
+            var p = final
+            while p.from >= 0 {
+                parts.append(words[p.entry])
+                p = paths[p.from][p.rank]
+            }
+            let text = parts.reversed().joined()
+            guard seen.insert(text).inserted else { continue }
+            out.append((text, parts.count, final.score))
+            if out.count == keep { break }
         }
-        return (parts.reversed().joined(), parts.count, best[n])
+        return out
     }
 }
 
