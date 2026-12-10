@@ -63,6 +63,11 @@ final class Typist: ObservableObject {
     /// A finger is resting on shift: every letter typed meanwhile is a capital.
     private var shiftIsHeld = false
     private var typedWhileShiftHeld = false
+    /// The press that began this hold turned shift off; it stays on while held, off on release.
+    private var shiftOffOnRelease = false
+    /// The end of the text just after the last space we typed: a second space makes ". " only
+    /// if the cursor is still there.
+    private var lastSpaceTail = ""
     /// The previous key was a space we typed (for double-space → ". ").
     private var lastWasSpace = false
     private var lastSpaceAt = Date.distantPast
@@ -227,6 +232,11 @@ final class Typist: ObservableObject {
         }
         if mode == .pinyin, layer == .letters, letter, shift == .off || composer.isComposing {
             composer.type(Character(s.lowercased()))
+            // Shift tapped mid-pinyin does nothing; don't let it capitalize a later letter.
+            if shift == .on, !shiftIsHeld {
+                shift = .off
+                shiftManual = false
+            }
             refreshCandidates()
             return
         }
@@ -268,14 +278,19 @@ final class Typist: ObservableObject {
         if held {
             shiftIsHeld = true
             typedWhileShiftHeld = false
+            // Shift was on and this press turned it off: it is still a capital for as long as
+            // the finger rests on it.
+            shiftOffOnRelease = shift == .off
+            if shiftOffOnRelease { shift = .on }
             return
         }
         guard shiftIsHeld else { return }
         shiftIsHeld = false
-        if typedWhileShiftHeld, shift == .on {
+        if typedWhileShiftHeld || shiftOffOnRelease, shift == .on {
             shift = .off
             shiftManual = false
         }
+        shiftOffOnRelease = false
     }
 
     private func delete() {
@@ -311,7 +326,7 @@ final class Typist: ObservableObject {
         }
         guard let proxy else { return }
         let before = proxy.documentContextBeforeInput ?? ""
-        if lastWasSpace, mode == .english, before.hasSuffix(" "),
+        if lastWasSpace, mode == .english, before.hasSuffix(" "), String(before.suffix(24)) == lastSpaceTail,
            let prev = before.dropLast().last, prev.isLetter || prev.isNumber {
             // Double space: ". " (as on the system keyboard).
             proxy.deleteBackward()
@@ -326,6 +341,8 @@ final class Typist: ObservableObject {
             proxy.insertText(" ")
             lastWasSpace = true
             lastSpaceAt = Date()
+            let after = proxy.documentContextBeforeInput ?? ""
+            lastSpaceTail = String((after == before ? before + " " : after).suffix(24))
         }
         if layer != .letters { layer = .letters }
         refreshContext()
@@ -366,6 +383,7 @@ final class Typist: ObservableObject {
         if suggestion.kind == .literal { checker.ignoreWord(suggestion.text) }
         lastCorrection = nil
         lastWasSpace = true
+        lastSpaceTail = String((proxy.documentContextBeforeInput ?? "").suffix(24))
         refreshContext()
     }
 

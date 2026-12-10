@@ -108,6 +108,12 @@ final class KeysView: UIView {
         var downAt = CACurrentMediaTime()
         var holdTimer: Timer?
         var showingAlternates = false
+        /// Accent popup: where the finger was when it opened, and whether it has slid since
+        /// (until it does, lifting types the plain key).
+        var alternatesAt = CGPoint.zero
+        var choosing = false
+        /// The finger's latest position, as it landed.
+        var at = CGPoint.zero
     }
     private var tracked: [ObjectIdentifier: Tracked] = [:]
     private var deleteTimer: Timer?
@@ -129,9 +135,10 @@ final class KeysView: UIView {
 
     func update(rows newRows: [[KeySpec]], labels newLabels: KeyLabels) {
         if newRows != rows {
+            let previous = rows
             rows = newRows
             labels = newLabels
-            rebuild()
+            rebuild(from: previous)
         } else if newLabels != labels {
             labels = newLabels
             for (r, row) in rows.enumerated() {
@@ -140,9 +147,9 @@ final class KeysView: UIView {
         }
     }
 
-    private func rebuild() {
-        // Keep touches that are still down (a layer key switches the layout under the finger).
-        let keepTracking = tracked
+    private func rebuild(from previous: [[KeySpec]]) {
+        let held = tracked
+        tracked = [:]
         caps.flatMap { $0 }.forEach { $0.removeFromSuperview() }
         subviews.filter { $0 is UIButton }.forEach { $0.removeFromSuperview() }
         caps = rows.map { row in
@@ -169,13 +176,47 @@ final class KeysView: UIView {
         addSubview(balloon)
         addSubview(alternates)
         balloon.isHidden = true
+        alternates.isHidden = true
         cursorMode = false
-        tracked = keepTracking.filter { _, t in
-            if case .layer = t.origin { return true }
-            return false
-        }
         setNeedsLayout()
         layoutIfNeeded()
+        // Fingers still down when the layout changes under them. A held delete or shift lets
+        // go; a finger on 123, or one that landed on a key just as the layer switched back to
+        // letters (the letter after ", " or an apostrophe, typed before the last thumb lifts),
+        // now rests on the key in the same place.
+        for (id, var t) in held {
+            t.holdTimer?.invalidate()
+            t.holdTimer = nil
+            let was = t.row < previous.count && t.col < previous[t.row].count ? previous[t.row][t.col].kind : nil
+            if t.showingAlternates { continue }
+            if was == .delete {
+                stopDeleteRepeat()
+                continue
+            }
+            if was == .shift {
+                // After this view update, which can't change what the keys show midway.
+                let events = events
+                DispatchQueue.main.async { events.shiftHeld(false) }
+                continue
+            }
+            if was == .space { continue }
+            let point = aim(t.at)
+            guard let drawn = key(at: point) else { continue }
+            var place = drawn
+            if case .normal = t.origin {
+                guard case .char = was else { continue }
+                place = letterKey(at: point, near: drawn)
+                guard case .char = rows[place.row][place.col].kind else { continue }
+                t.holdTimer = alternatesTimer(for: id)
+                t.drifted = false
+            }
+            t.row = place.row
+            t.col = place.col
+            t.drawnRow = drawn.row
+            t.drawnCol = drawn.col
+            tracked[id] = t
+            if case .normal = t.origin { setPressed(t.row, t.col, true) }
+        }
     }
 
     // MARK: Layout
@@ -216,13 +257,17 @@ final class KeysView: UIView {
 
     /// Where a touch is aimed: where it landed, less this person's usual miss (see `TouchBias`).
     /// The two thumbs' corrections blend across the middle key so there's no seam.
+    /// It is learned from letter taps in portrait, so it is used only there: not in landscape,
+    /// and not on the bottom row (a tap on the space bar stays on the space bar).
     private func aim(_ raw: CGPoint) -> CGPoint {
         let pitch = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
-        guard pitch > 0 else { return raw }
+        guard pitch > 0, bounds.height > 170, rows.count > 1, caps.count == rows.count,
+              let bottom = caps[rows.count - 1].first(where: { !$0.isHidden })?.frame,
+              raw.y < bottom.minY else { return raw }
         let l = bias.correction(leftHalf: true), r = bias.correction(leftHalf: false)
         let w = min(1, max(0, (raw.x - (bounds.midX - pitch)) / (2 * pitch)))
         return CGPoint(x: raw.x - (l.width * (1 - w) + r.width * w),
-                       y: raw.y - (l.height * (1 - w) + r.height * w))
+                       y: min(raw.y - (l.height * (1 - w) + r.height * w), bottom.minY - 0.5))
     }
 
     /// The key for a point: the row whose band holds it, then the key whose frame holds it or,
@@ -343,24 +388,30 @@ final class KeysView: UIView {
     func touchBegan(_ touches: [(id: ObjectIdentifier, point: CGPoint)]) {
         for (id, raw) in touches {
             let point = aim(raw)
+            guard let landed = key(at: point) else { continue }
+            let landedKind = rows[landed.row][landed.col].kind
+            if landedKind == .globe { continue }
+            // Rolling over: a new finger commits whatever another finger is on. This comes
+            // before working out which key the new finger means, because that depends on the
+            // text so far, and the key being committed is part of it.
+            for (other, t) in tracked {
+                guard let s = self.spec(t), s.kind != .delete, !t.showingAlternates else { continue }
+                if case .layer = t.origin, case .layer = s.kind {
+                    // 123 held down stays a modifier: hold it, tap a number, let go.
+                    if case .char = landedKind { tracked[other]?.chorded = true }
+                    continue
+                }
+                // Shift held down stays a modifier; a finger steering the cursor keeps steering
+                // (one only resting on the bar, cursor not yet moved, types its space now).
+                if case .shift = t.origin, s.kind == .shift { continue }
+                if s.kind == .space, t.dragging, t.steered { continue }
+                commit(t)
+                tracked[other] = nil
+            }
             guard let drawn = key(at: point) else { continue }
             let (r, c) = letterKey(at: point, near: drawn)
             let spec = rows[r][c]
             if spec.kind == .globe { continue }
-            // Rolling over: a new finger commits whatever another finger is on.
-            for (id, t) in tracked {
-                guard let s = self.spec(t), s.kind != .delete, !t.showingAlternates else { continue }
-                if case .layer = t.origin, case .layer = s.kind {
-                    // 123 held down stays a modifier: hold it, tap a number, let go.
-                    if case .char = spec.kind { tracked[id]?.chorded = true }
-                    continue
-                }
-                // Shift held down stays a modifier; a finger steering the cursor keeps steering.
-                if case .shift = t.origin, s.kind == .shift { continue }
-                if s.kind == .space, t.dragging { continue }
-                commit(t)
-                tracked[id] = nil
-            }
             UIDevice.current.playInputClick()
             if haptics { feedback.impactOccurred(intensity: 0.7) }
             var t = Tracked(row: r, col: c, drawnRow: drawn.row, drawnCol: drawn.col, start: raw, anchorX: raw.x, lastX: raw.x)
@@ -399,6 +450,7 @@ final class KeysView: UIView {
             default:
                 break
             }
+            t.at = raw
             tracked[id] = t
             setPressed(t.row, t.col, true)
         }
@@ -408,7 +460,15 @@ final class KeysView: UIView {
     func touchMoved(_ id: ObjectIdentifier, at raw: CGPoint) {
         do {
             guard var t = tracked[id], let current = spec(t) else { return }
+            t.at = raw
+            tracked[id] = t
             if t.showingAlternates {
+                // The popup opens with nothing chosen; the finger has to slide to pick an accent.
+                if !t.choosing {
+                    guard hypot(raw.x - t.alternatesAt.x, raw.y - t.alternatesAt.y) > 8 else { return }
+                    t.choosing = true
+                    tracked[id] = t
+                }
                 alternates.select(at: convert(raw, to: alternates))
                 return
             }
@@ -497,9 +557,12 @@ final class KeysView: UIView {
         t.holdTimer?.invalidate()
         setPressed(t.row, t.col, false)
         if t.showingAlternates {
-            if let choice = alternates.selected { events.key(.char(choice)) }
             alternates.isHidden = true
-            return
+            // Lifted without sliding to an accent: the plain key, as if the popup never opened.
+            if let choice = alternates.selected {
+                events.key(.char(choice))
+                return
+            }
         }
         guard let kind = spec(t)?.kind else { return }
         switch (kind, t.origin) {
@@ -583,7 +646,7 @@ final class KeysView: UIView {
     private var unsavedSamples = 0
 
     private func noteAim(_ t: Tracked, _ kind: KeyKind) {
-        guard labels.layer == .letters, case .normal = t.origin, !t.moved,
+        guard bounds.height > 170, labels.layer == .letters, case .normal = t.origin, !t.moved,
               case .char(let s) = kind, s.count == 1, s.first!.isASCII, s.first!.isLetter,
               t.row < caps.count, t.col < caps[t.row].count else { return }
         let frame = caps[t.row][t.col].frame
@@ -681,6 +744,8 @@ final class KeysView: UIView {
         balloon.isHidden = true
         alternates.show(options: shown, over: caps[t.row][t.col].frame, in: self)
         t.showingAlternates = true
+        t.alternatesAt = t.at
+        t.choosing = false
         tracked[id] = t
         if haptics { feedback.impactOccurred(intensity: 0.5) }
     }
@@ -1062,9 +1127,8 @@ private final class AlternatesPopup: UIView {
             addSubview(l)
             return l
         }
-        // Start on the accent nearest the key, as the system does.
-        let local = parent.convert(CGPoint(x: key.midX, y: key.midY), to: self)
-        select(at: CGPoint(x: local.x, y: bounds.midY))
+        // Nothing is chosen until the finger slides: a slow press types the key itself.
+        selectedIndex = nil
         parent.bringSubviewToFront(self)
         isHidden = false
     }

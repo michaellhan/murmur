@@ -385,6 +385,87 @@ private final class LabModel: ObservableObject {
         await pause(120)
         await check("a quick 123 tap that overlaps the next key stays on numbers", "78")
 
+        // The letter after ", " lands before the space thumb lifts, while the numbers are
+        // still showing.
+        let o = centre("o")
+        await tap("h"); await tap("i"); await tap("123")
+        await pause(120)
+        await tap(",")
+        var thumb = down(centre("space"))
+        await pause(20)
+        var finger = down(o)
+        await pause(30)
+        up(thumb)
+        await pause(20)
+        up(finger)
+        await check("a letter rolled in after comma-space is typed", "hi, o")
+
+        for k in ["a", "b", "c", "d", "e", "f", "g", "h"] { await tap(k) }
+        let fd = down(centre("delete"))
+        await pause(100)
+        f = down(centre("123"))
+        await pause(900)
+        up(fd)
+        up(f)
+        await pause(120)
+        await tap("abc")
+        await pause(120)
+        await check("a held delete stops when the layer changes under it", "abcdefg")
+
+        f = down(centre("a"))
+        await pause(600)
+        up(f)
+        let e = frame("e")
+        f = down(centre("e"))
+        await pause(600)
+        move(f, CGPoint(x: e.midX + 4, y: e.midY - 2))
+        move(f, CGPoint(x: e.midX + max(e.width, 30), y: e.midY - 50))
+        await pause(20)
+        up(f)
+        await check("a slow press types the letter; sliding picks an accent", "aé")
+
+        await tap("a")
+        thumb = down(centre("space"))
+        await pause(520)
+        finger = down(centre("l"))
+        await pause(20)
+        up(finger)
+        up(thumb)
+        await check("a thumb resting on space types it before the next letter", "a l")
+
+        await tap("shift")
+        await pause(500)
+        f = down(centre("shift"))
+        await pause(40)
+        await tap("a"); await tap("b")
+        up(f)
+        await pause(60)
+        await tap("c")
+        await check("shift already on, then held, still types capitals", "ABc")
+
+        await tap("shift")
+        await pause(500)
+        await tap("shift")
+        await tap("a")
+        await check("a second slow tap on shift turns it off", "a")
+
+        await tap("o"); await tap("k"); await tap("space")
+        target.text = "word "
+        typist.textDidChange()
+        await pause(60)
+        await tap("space")
+        await check("double space does nothing after the cursor moved", "word  ")
+
+        // Overlapping taps are judged on the text so far, the key still held included.
+        for k in ["h", "e", "l", "l"] { await tap(k) }
+        finger = down(centre("o"))
+        await pause(15)
+        thumb = down(between)
+        await pause(20)
+        up(finger)
+        up(thumb)
+        await check("a tap between n and space rolled off a word's last letter is neutral", "hellon")
+
         finish()
     }
 
