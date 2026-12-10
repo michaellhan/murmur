@@ -15,7 +15,7 @@ final class KeyboardViewController: UIInputViewController {
         view.addSubview(host.view)
         host.didMove(toParent: self)
         host.view.translatesAutoresizingMaskIntoConstraints = false
-        let height = host.view.heightAnchor.constraint(equalToConstant: 256)
+        let height = host.view.heightAnchor.constraint(equalToConstant: KeyboardView.height)
         height.priority = .defaultHigh + 1
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -38,7 +38,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        model.refreshReturnKey()
+        model.textDidChange()
     }
 
     /// Keyboards can't call UIApplication.open directly. The extension's own application

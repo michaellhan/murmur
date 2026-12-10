@@ -326,3 +326,33 @@ final class CleanupTests: XCTestCase {
         XCTAssertNil(Cleanup.parse(rambling.data(using: .utf8)!, original: "short"))
     }
 }
+
+final class TypingRulesTests: XCTestCase {
+    func testSentenceCapitalization() {
+        XCTAssertTrue(TypingRules.shouldCapitalize(before: nil, mode: .sentences))
+        XCTAssertTrue(TypingRules.shouldCapitalize(before: "", mode: .sentences))
+        XCTAssertTrue(TypingRules.shouldCapitalize(before: "Done. ", mode: .sentences))
+        XCTAssertTrue(TypingRules.shouldCapitalize(before: "Really?  ", mode: .sentences))
+        XCTAssertTrue(TypingRules.shouldCapitalize(before: "hi\n", mode: .sentences))
+        XCTAssertFalse(TypingRules.shouldCapitalize(before: "Done.", mode: .sentences))
+        XCTAssertFalse(TypingRules.shouldCapitalize(before: "hello ", mode: .sentences))
+        XCTAssertFalse(TypingRules.shouldCapitalize(before: "hel", mode: .sentences))
+    }
+
+    func testOtherCapitalizationModes() {
+        XCTAssertFalse(TypingRules.shouldCapitalize(before: "", mode: .none))
+        XCTAssertTrue(TypingRules.shouldCapitalize(before: "abc", mode: .allCharacters))
+        XCTAssertTrue(TypingRules.shouldCapitalize(before: "Jane ", mode: .words))
+        XCTAssertFalse(TypingRules.shouldCapitalize(before: "Jan", mode: .words))
+    }
+
+    func testDoubleSpacePeriod() {
+        XCTAssertTrue(TypingRules.shouldInsertPeriod(before: "see you "))
+        XCTAssertTrue(TypingRules.shouldInsertPeriod(before: "at 5 "))
+        XCTAssertFalse(TypingRules.shouldInsertPeriod(before: "see you"))
+        XCTAssertFalse(TypingRules.shouldInsertPeriod(before: "done. "))
+        XCTAssertFalse(TypingRules.shouldInsertPeriod(before: "two  "))
+        XCTAssertFalse(TypingRules.shouldInsertPeriod(before: " "))
+        XCTAssertFalse(TypingRules.shouldInsertPeriod(before: nil))
+    }
+}

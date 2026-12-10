@@ -10,11 +10,18 @@ iOS doesn't let keyboard extensions use the microphone, so the work is split:
 
 - **Murmur app** (`App/`) owns the mic and the model. It records with background audio, so
   after one launch the mic session stays live (10 min by default) and keeps the app running.
-- **Murmur keyboard** (`Keyboard/`) is a mic button, space, delete and return. It talks to the
-  app through JSON files in the App Group `group.com.mhan.murmur` plus Darwin notifications.
+- **Murmur keyboard** (`Keyboard/`) is a full typing keyboard (letters, numbers, symbols,
+  shift and caps lock, auto-capitals, double-space full stop) with a large mic key in the
+  bottom row, so it can replace the system keyboard instead of being one you switch to. It
+  talks to the app through JSON files in the App Group `group.com.mhan.murmur` plus Darwin
+  notifications. Typing works without Full Access; dictation needs it.
 - **MurmurCore** (`Packages/MurmurCore`) holds the logic both sides share: the state and command
   files, streaming segment confirmation, text insertion spacing, language choice, Chinese script
   normalisation, hallucination filtering, the Claude request. Its tests run on the Mac.
+
+iOS gives no way to add a key to Apple's own keyboard or to replace the dictation mic under
+it, which is why Murmur is a whole keyboard. To get rid of Apple's mic in the bar under the
+keys, turn off Settings → General → Keyboard → Enable Dictation.
 
 Flow: tap the mic. If the session is off, the keyboard opens `murmur://dictate`, the app starts
 the mic and starts listening, and you tap ◀ in the top-left corner to go back. While it's live,
@@ -46,7 +53,9 @@ cd Packages/MurmurCore && swift test
    for the chip; the first time takes a few minutes, later launches about a second.
 2. Settings → General → Keyboard → Keyboards → Add New Keyboard → Murmur, then tap Murmur and
    turn on Allow Full Access (needed for the keyboard to reach the app's shared container).
-3. In any text field, switch to Murmur with the 🌐 key and tap the mic.
+3. In any text field, switch to Murmur with the 🌐 key and tap the purple mic key. To use only
+   Murmur, drag it to the top of the Keyboards list (or remove the others), and turn off
+   Enable Dictation so Apple's small mic under the keyboard goes away.
 
 ## Settings
 
