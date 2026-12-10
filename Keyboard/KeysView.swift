@@ -224,6 +224,7 @@ final class KeysView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !rows.isEmpty else { return }
+        defer { placeLetterCentres() }
         let width = bounds.width - GridMetrics.edge * 2
         let unit = (width + GridMetrics.gap) / 10   // one letter key plus its gap
         let rowGap = bounds.height > 170 ? GridMetrics.rowGap : GridMetrics.rowGapCompact
@@ -259,17 +260,38 @@ final class KeysView: UIView {
     /// The two thumbs' corrections blend across the middle key so there's no seam. It is learned
     /// from taps in portrait, so it is used only there.
     private func aim(_ raw: CGPoint) -> CGPoint {
-        let c = letterMiss(atX: raw.x)
+        let c = miss(at: raw)
+        applied = c
         return CGPoint(x: raw.x - c.width, y: raw.y - c.height)
     }
 
-    /// How far from a letter's middle a tap at this x usually lands.
-    private func letterMiss(atX x: CGFloat) -> CGSize {
-        let pitch = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
-        guard pitch > 0, bounds.height > 170 else { return .zero }
-        let l = bias.correction(leftHalf: true), r = bias.correction(leftHalf: false)
-        let w = min(1, max(0, (x - (bounds.midX - pitch)) / (2 * pitch)))
-        return CGSize(width: l.width * (1 - w) + r.width * w, height: l.height * (1 - w) + r.height * w)
+    /// What the last `aim` took off its tap (read when placing the edge above the bottom row).
+    private var applied = CGSize.zero
+
+    /// How far from the middle of the key it was meant for a tap here usually lands: each
+    /// thumb's usual miss, adjusted by what the letter keys around the tap have each learned.
+    private func miss(at raw: CGPoint) -> CGSize {
+        let pitch = self.pitch
+        guard pitch.width > 0, bounds.height > 170 else { return .zero }
+        return bias.correction(at: raw, letters: letterCentres, midX: bounds.midX, pitch: pitch)
+    }
+
+    /// The middles of the letter keys as the letters layer draws them. They are the same
+    /// whatever layer is showing: the aim goes by where on the keyboard a tap is.
+    private var letterCentres: [(letter: Character, centre: CGPoint)] = []
+
+    private func placeLetterCentres() {
+        letterCentres = []
+        guard caps.count >= 3, bounds.height > 170 else { return }
+        let unit = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
+        let layout: [(String, CGFloat)] = [("qwertyuiop", 0), ("asdfghjkl", 0.5), ("zxcvbnm", 1.5)]
+        for (r, (letters, start)) in layout.enumerated() {
+            guard let y = caps[r].first(where: { !$0.isHidden })?.frame.midY else { continue }
+            for (i, letter) in letters.enumerated() {
+                let x = GridMetrics.edge + (start + CGFloat(i)) * unit + (unit - GridMetrics.gap) / 2
+                letterCentres.append((letter, CGPoint(x: x, y: y)))
+            }
+        }
     }
 
     /// The key for a point: the row whose band holds it, then the key whose frame holds it or,
@@ -288,7 +310,7 @@ final class KeysView: UIView {
             // The bottom row has its own usual miss (space is hit higher or lower than letters
             // are), so the edge above it sits halfway between where the two kinds of tap land.
             if portrait, r == rows.count - 2 {
-                let apart = (bias.bottomDrop - letterMiss(atX: point.x).height) / 2
+                let apart = (bias.bottomDrop - applied.height) / 2
                 boundary += min(8, max(-8, apart))
             }
             // Between the bottom letters and the space bar, the edge leans towards whichever
@@ -367,7 +389,7 @@ final class KeysView: UIView {
             owners[ObjectIdentifier(touch)] = source
             let x = touch.location(in: self).x
             stats.noteDelivery(ms: (now - touch.timestamp) * 1000, edge: x < 24 || x > bounds.width - 24,
-                               source: source == .recognizer ? 0 : (source == .root ? 1 : 2))
+                               source: source == .recognizer ? 0 : (source == .root ? 1 : 2), x: x)
         }
         // Fingers that land in the same instant come as a set: take them in the order they landed.
         touchBegan(fresh.sorted { $0.timestamp < $1.timestamp }.map { (ObjectIdentifier($0), $0.location(in: self)) })
@@ -593,6 +615,20 @@ final class KeysView: UIView {
             }
         }
         guard let kind = spec(t)?.kind else { return }
+        if let practice {
+            switch kind {
+            case .char, .space:
+                if t.dragging { setCursorMode(false) }
+                practice(self, t.start, kind)
+            case .delete:
+                stopDeleteRepeat()
+            case .shift:
+                if case .shift = t.origin { events.shiftHeld(false) }
+            default:
+                break
+            }
+            return
+        }
         switch (kind, t.origin) {
         case (.delete, _):
             stopDeleteRepeat()
@@ -681,21 +717,21 @@ final class KeysView: UIView {
     // MARK: Learning this person's aim
 
     /// The last plain letter tap, kept until the next key shows it wasn't deleted.
-    private var pendingSample: (offset: CGSize, leftHalf: Bool, bottom: Bool)?
+    private var pendingSample: (offset: CGSize, leftHalf: Bool, bottom: Bool, letter: Character?, applied: CGSize)?
     /// The test page sets the aim itself; then nothing is learned or stored.
     private var aimFrozen = false
     private var unsavedSamples = 0
 
     private func noteAim(_ t: Tracked, _ kind: KeyKind) {
-        guard !aimFrozen, bounds.height > 170, case .normal = t.origin, !t.moved,
+        guard !aimFrozen, practice == nil, bounds.height > 170, case .normal = t.origin, !t.moved,
               t.row < caps.count, t.col < caps[t.row].count else { return }
         let frame = caps[t.row][t.col].frame
         let offset = CGSize(width: t.start.x - frame.midX, height: t.start.y - frame.midY)
         switch kind {
         case .space:
-            pendingSample = (offset, false, true)
+            pendingSample = (offset, false, true, nil, .zero)
         case .char(let s) where labels.layer == .letters && s.count == 1 && s.first!.isASCII && s.first!.isLetter:
-            pendingSample = (offset, t.start.x < bounds.midX, false)
+            pendingSample = (offset, t.start.x < bounds.midX, false, s.lowercased().first, miss(at: t.start))
         default:
             break
         }
@@ -707,23 +743,57 @@ final class KeysView: UIView {
         if sample.bottom {
             bias.learnBottom(dy: sample.offset.height, pitch: pitch)
         } else {
-            bias.learn(offset: sample.offset, leftHalf: sample.leftHalf, pitch: pitch)
+            bias.learn(offset: sample.offset, leftHalf: sample.leftHalf, pitch: pitch,
+                       letter: sample.letter, applied: sample.applied)
         }
         unsavedSamples += 1
         if unsavedSamples >= 40 { saveAim() }
     }
 
+    // The aim is kept in the folder the keyboard and the app share, so the app's practice page
+    // can teach it and the keyboard picks that up the next time it appears. (Where that folder
+    // can't be written, in the keyboard's own settings as before.)
+    private static let aimURL = FileManager.default
+        .containerURL(forSecurityApplicationGroupIdentifier: MurmurIDs.appGroup)?
+        .appendingPathComponent("Library/aim.json")
+    private static let biasKey = "touchBias"
+    /// When the stored aim was last read or written here.
+    private var aimStamp: Date?
+
+    /// Only the keyboard itself and the practice page store what they learn (the test page doesn't).
+    private var storesAim: Bool { statsURL != nil || practice != nil }
+
     private func saveAim() {
-        guard unsavedSamples > 0 else { return }
+        guard unsavedSamples > 0, storesAim, !aimFrozen else { return }
         unsavedSamples = 0
-        if let data = try? JSONEncoder().encode(bias) { UserDefaults.standard.set(data, forKey: Self.biasKey) }
+        guard let data = try? JSONEncoder().encode(bias) else { return }
+        if let url = Self.aimURL, (try? data.write(to: url, options: .atomic)) != nil {
+            aimStamp = Self.aimDate()
+        } else {
+            UserDefaults.standard.set(data, forKey: Self.biasKey)
+        }
     }
 
-    private static let biasKey = "touchBias"
+    private static func aimDate() -> Date? {
+        guard let url = aimURL else { return nil }
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
     private static func loadAim() -> TouchBias {
+        if let url = aimURL, let data = try? Data(contentsOf: url),
+           let bias = try? JSONDecoder().decode(TouchBias.self, from: data) { return bias }
         guard let data = UserDefaults.standard.data(forKey: biasKey),
               let bias = try? JSONDecoder().decode(TouchBias.self, from: data) else { return TouchBias() }
         return bias
+    }
+
+    /// Reads the stored aim again if something else (the practice page) has changed it.
+    func reloadAim() {
+        guard !aimFrozen, let stored = Self.aimDate(), stored != aimStamp else { return }
+        bias = Self.loadAim()
+        aimStamp = stored
+        pendingSample = nil
+        unsavedSamples = 0
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
@@ -732,6 +802,76 @@ final class KeysView: UIView {
             saveAim()
             saveStats()
         }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { reloadAim() }
+    }
+
+    // MARK: Practice (the app's practice page)
+
+    /// Set by the practice page: it is told where each tap landed and what the keyboard made
+    /// of it, and decides what was meant. Nothing is typed, counted or learned from the tap here.
+    var practice: ((KeysView, CGPoint, KeyKind) -> Void)?
+
+    /// The aim as it stands.
+    var currentAim: TouchBias { bias }
+    var keyPitch: CGSize { pitch }
+
+    /// What a tap landing at `raw` would type with this aim.
+    func typed(atRaw raw: CGPoint, aim other: TouchBias) -> KeyKind? {
+        let keep = (bias, applied)
+        bias = other
+        defer { (bias, applied) = keep }
+        return key(at: aim(raw)).map { rows[$0.row][$0.col].kind }
+    }
+
+    /// Learns from practice taps: where each landed, and the letter it was meant for (nil: the
+    /// space bar). Stored at once.
+    func train(_ taps: [(letter: Character?, raw: CGPoint)]) {
+        guard bounds.height > 170 else { return }
+        reloadAim()
+        for tap in taps {
+            if let letter = tap.letter {
+                guard let centre = letterCentres.first(where: { $0.letter == letter })?.centre else { continue }
+                bias.train(letter: letter, offset: CGSize(width: tap.raw.x - centre.x, height: tap.raw.y - centre.y),
+                           leftHalf: tap.raw.x < bounds.midX)
+            } else if let bar = keyFrame(of: "space") {
+                bias.trainBottom(dy: tap.raw.y - bar.midY)
+            }
+        }
+        unsavedSamples += taps.count
+        saveAim()
+    }
+
+    /// Forgets everything learned about this person's aim.
+    func forgetAim() {
+        bias = TouchBias()
+        unsavedSamples = 1
+        saveAim()
+    }
+
+    /// Where a key is drawn ("a", "space", "shift", "delete", "123", "return").
+    func keyFrame(of name: String) -> CGRect? {
+        for (r, row) in rows.enumerated() {
+            for (c, spec) in row.enumerated() {
+                let match: Bool
+                switch spec.kind {
+                case .char(let s): match = s == name
+                case .space: match = name == "space"
+                case .shift: match = name == "shift"
+                case .delete: match = name == "delete"
+                case .ret: match = name == "return"
+                case .layer(.numbers): match = name == "123"
+                case .layer(.letters): match = name == "abc"
+                case .layer(.symbols): match = name == "#+="
+                default: match = false
+                }
+                if match { return caps[r][c].frame }
+            }
+        }
+        return nil
     }
 
     // MARK: Space bar as a trackpad
@@ -766,27 +906,8 @@ final class KeysView: UIView {
         pendingSample = nil
     }
 
-    /// For the test page: where a key is drawn ("a", "space", "shift", "delete", "123", "return").
-    func debugFrame(of name: String) -> CGRect? {
-        for (r, row) in rows.enumerated() {
-            for (c, spec) in row.enumerated() {
-                let match: Bool
-                switch spec.kind {
-                case .char(let s): match = s == name
-                case .space: match = name == "space"
-                case .shift: match = name == "shift"
-                case .delete: match = name == "delete"
-                case .ret: match = name == "return"
-                case .layer(.numbers): match = name == "123"
-                case .layer(.letters): match = name == "abc"
-                case .layer(.symbols): match = name == "#+="
-                default: match = false
-                }
-                if match { return caps[r][c].frame }
-            }
-        }
-        return nil
-    }
+    /// For the test page: where a key is drawn.
+    func debugFrame(of name: String) -> CGRect? { keyFrame(of: name) }
     #endif
 
     // MARK: Long press for accents
@@ -1288,10 +1409,14 @@ struct KeysGrid: UIViewRepresentable {
     var topInset: CGFloat = 0
     var statsURL: URL?
     weak var controller: UIInputViewController?
+    var practice: ((KeysView, CGPoint, KeyKind) -> Void)?
+    /// Told once the key grid exists (the practice page keeps hold of it).
+    var onReady: ((KeysView) -> Void)?
 
     func makeUIView(context: Context) -> KeysView {
         let view = KeysView()
         view.inputController = controller
+        if let onReady { DispatchQueue.main.async { onReady(view) } }
         return view
     }
 
@@ -1300,6 +1425,7 @@ struct KeysGrid: UIViewRepresentable {
         view.haptics = haptics
         view.topInset = topInset
         view.statsURL = statsURL
+        view.practice = practice
         view.inputController = controller
         view.update(rows: rows, labels: labels)
     }

@@ -5,6 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var engine: DictationEngine
     @State private var sheet: Sheet?
+    @State private var practising = false
 
     enum Sheet: String, Identifiable {
         case history, settings
@@ -24,13 +25,15 @@ struct ContentView: View {
                 .padding(.bottom, 20)
             MicControl()
                 .padding(.bottom, 28)
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 BarButton(title: "History", symbol: "clock.arrow.circlepath",
                           badge: engine.history.isEmpty ? nil : "\(engine.history.count)") { sheet = .history }
+                // Teaches the keyboard where your thumbs land (see PracticeView).
+                BarButton(title: "Practice", symbol: "keyboard", badge: nil) { practising = true }
                 BarButton(title: "Settings", symbol: "slider.horizontal.3",
                           badge: setupDone ? nil : "!") { sheet = .settings }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 14)
             .padding(.bottom, 8)
         }
         .background(Color(.systemBackground))
@@ -44,6 +47,7 @@ struct ContentView: View {
             }
             .environmentObject(engine)
         }
+        .fullScreenCover(isPresented: $practising) { PracticeView() }
         #if DEBUG
         .onAppear {
             if let s = UserDefaults.standard.string(forKey: "demoSheet") { sheet = Sheet(rawValue: s) }
@@ -383,9 +387,11 @@ private struct BarButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Image(systemName: symbol)
                 Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 if let badge {
                     Text(badge)
                         .font(.caption.weight(.bold))

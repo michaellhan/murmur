@@ -27,6 +27,7 @@
 		40ABB0EDD375DA1C1922EE41 /* pinyin-lm.bin in Resources */ = {isa = PBXBuildFile; fileRef = 5B3E576811DAB8ECED8FE18A /* pinyin-lm.bin */; };
 		42D65E080540C9A74BB4B702 /* DictationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BD48CED763AE1887D1E8350 /* DictationEngine.swift */; };
 		448A0331D53A337D71962D03 /* TextTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F1C387287220401B8C249E4 /* TextTarget.swift */; };
+		44BD1EDE0D06E7FBF516E2CF /* PracticeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 058E235EBA8A7D69F0A2EBDB /* PracticeView.swift */; };
 		4BCB166B90A313DDF0352D34 /* emoji-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 1A189BAA4BDDB024D286923D /* emoji-NOTICE.txt */; };
 		519DC234DEA52F330E0ED902 /* TypingSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = D88FDE78DB60F08C21867986 /* TypingSurface.swift */; };
 		59809F52C53056DAC63750F5 /* pinyin.tsv in Resources */ = {isa = PBXBuildFile; fileRef = C2DF4140023670CBE73B0B56 /* pinyin.tsv */; };
@@ -75,6 +76,7 @@
 
 /* Begin PBXFileReference section */
 		005294191E1FA5DD81AADF63 /* DetailViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailViews.swift; sourceTree = "<group>"; };
+		058E235EBA8A7D69F0A2EBDB /* PracticeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeView.swift; sourceTree = "<group>"; };
 		05AD0D5776C091609CEE64DC /* MurmurKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MurmurKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A189BAA4BDDB024D286923D /* emoji-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "emoji-NOTICE.txt"; sourceTree = "<group>"; };
 		1E66B9AF5ED95867CC50CE50 /* EmojiPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmojiPanel.swift; sourceTree = "<group>"; };
@@ -155,6 +157,7 @@
 				9EFF8391741E26DAA989862F /* ContentView.swift */,
 				005294191E1FA5DD81AADF63 /* DetailViews.swift */,
 				AF8A8173E0684FE3AED21802 /* KeyboardLab.swift */,
+				058E235EBA8A7D69F0A2EBDB /* PracticeView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -346,6 +349,7 @@
 				CDA5115B07439EF80A8BD03F /* KeysView.swift in Sources */,
 				65188A3884248B8E693D4C07 /* MurmurApp.swift in Sources */,
 				F8FAC9AA6BAD675B74363435 /* NextWords.swift in Sources */,
+				44BD1EDE0D06E7FBF516E2CF /* PracticeView.swift in Sources */,
 				448A0331D53A337D71962D03 /* TextTarget.swift in Sources */,
 				B985882F65ECCFEA28A216D2 /* Transcriber.swift in Sources */,
 				0EBF06784324860A2AFB671E /* TypingSurface.swift in Sources */,

@@ -100,6 +100,9 @@ public struct TypingStats: Codable, Equatable, Sendable {
     public var edgeViaRecognizer = 0
     public var edgeViaRoot = 0
     public var edgeViaView = 0
+    /// Where touches came down across the keyboard: counts per 10 pt of width from the left
+    /// edge. Shows whether touches right at the screen's edges arrive at all.
+    public var across = [Int](repeating: 0, count: 45)
     /// The learned thumb offsets at the time of the last save.
     public var aim = TouchBias()
 
@@ -110,7 +113,8 @@ public struct TypingStats: Codable, Equatable, Sendable {
     }
 
     /// `source`: 0 the key grid's recognizer, 1 the root view's, 2 the view's own touch methods.
-    public mutating func noteDelivery(ms: Double, edge isEdge: Bool, source: Int) {
+    public mutating func noteDelivery(ms: Double, edge isEdge: Bool, source: Int, x: Double? = nil) {
+        if let x { across[min(across.count - 1, max(0, Int(x / 10)))] += 1 }
         if isEdge { edge.note(ms) } else { middle.note(ms) }
         switch source {
         case 0: viaRecognizer += 1; if isEdge { edgeViaRecognizer += 1 }
@@ -132,6 +136,7 @@ public struct TypingStats: Codable, Equatable, Sendable {
         driftedDeleted += other.driftedDeleted
         slidSpaces += other.slidSpaces
         edge.add(other.edge)
+        if across.count == other.across.count { for i in across.indices { across[i] += other.across[i] } }
         middle.add(other.middle)
         viaRecognizer += other.viaRecognizer
         viaView += other.viaView

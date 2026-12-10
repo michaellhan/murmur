@@ -13,6 +13,8 @@ struct MurmurApp: App {
             #if DEBUG
             if let demo = UserDefaults.standard.string(forKey: "demo"), demo.hasPrefix("kb") {
                 KeyboardLab(variant: demo)
+            } else if UserDefaults.standard.string(forKey: "demo") == "practice" {
+                PracticeView()
             } else {
                 main
             }

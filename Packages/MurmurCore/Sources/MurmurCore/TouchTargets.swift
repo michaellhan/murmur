@@ -109,9 +109,11 @@ public enum TouchTargets {
 /// Where this person's taps land relative to the middle of the keys they meant, learned as they
 /// type and taken off each new tap before it is matched to a key. Thumbs miss in a steady
 /// direction (low, and towards the hand's own side), so each half of the keyboard keeps its own
-/// average, and the space bar its own height. Measured on the phone (2026-12-10): this user's
-/// left thumb lands 6.3 pt low and the right 3.1 pt low and 3.3 pt left, enough to put many
-/// taps in the row below when nothing is taken off.
+/// average, and the space bar its own height. On top of that each letter key keeps its own
+/// average, because the miss is not the same everywhere: measured on the phone (2026-12-10),
+/// this user's taps on the top row land about 8 pt low while those on the bottom letter row
+/// land high. The per-key averages come mostly from the app's practice page, where the key that
+/// was meant is known for every tap.
 public struct TouchBias: Codable, Equatable, Sendable {
     public struct Side: Codable, Equatable, Sendable {
         public var dx: Double = 0
@@ -128,13 +130,21 @@ public struct TouchBias: Codable, Equatable, Sendable {
     public var right = Side()
     /// Taps on the space bar: only how high or low they land is used.
     public var bottom = Side()
+    /// Taps on each letter key ("a"..."z"), from the middle of that key.
+    public var keys: [String: Side] = [:]
+    /// How many taps came from the practice page.
+    public var practised: Double = 0
 
     /// Before anything is learned: thumbs land a little below what they aim at.
     static let usualDrop: Double = 3.5
     /// How many taps that starting guess is worth against what has been measured.
     static let priorWeight: Double = 12
+    /// How many taps its half's average is worth against a key's own.
+    static let keyPriorWeight: Double = 4
     /// The most a tap is ever moved, across and down (pt).
-    public static let limit = CGSize(width: 6, height: 11)
+    public static let limit = CGSize(width: 9, height: 13)
+    /// How far a key's own average reaches towards its neighbours, in key pitches.
+    static let reach: CGFloat = 0.4
 
     public init() {}
 
@@ -143,20 +153,78 @@ public struct TouchBias: Codable, Equatable, Sendable {
         left = try c.decodeIfPresent(Side.self, forKey: .left) ?? Side()
         right = try c.decodeIfPresent(Side.self, forKey: .right) ?? Side()
         bottom = try c.decodeIfPresent(Side.self, forKey: .bottom) ?? Side()
+        keys = try c.decodeIfPresent([String: Side].self, forKey: .keys) ?? [:]
+        practised = try c.decodeIfPresent(Double.self, forKey: .practised) ?? 0
+    }
+
+    private static func clamp(_ size: CGSize) -> CGSize {
+        CGSize(width: max(-limit.width, min(limit.width, size.width)),
+               height: max(-limit.height, min(limit.height, size.height)))
     }
 
     private static func estimate(_ side: Side) -> CGSize {
         let total = side.count + priorWeight
         let dx = side.dx * side.count / total
         let dy = (side.dy * side.count + usualDrop * priorWeight) / total
-        return CGSize(width: max(-limit.width, min(limit.width, CGFloat(dx))),
-                      height: max(-limit.height, min(limit.height, CGFloat(dy))))
+        return clamp(CGSize(width: dx, height: dy))
     }
 
     /// What to subtract from a tap on that half before matching it to a key: the whole measured
     /// miss (the starting guess, until there are taps to go on).
     public func correction(leftHalf: Bool) -> CGSize {
         Self.estimate(leftHalf ? left : right)
+    }
+
+    /// The two halves' corrections, blended across the middle key so there's no seam.
+    public func correction(atX x: CGFloat, midX: CGFloat, pitch: CGFloat) -> CGSize {
+        let l = correction(leftHalf: true), r = correction(leftHalf: false)
+        guard pitch > 0 else { return l }
+        let w = min(1, max(0, (x - (midX - pitch)) / (2 * pitch)))
+        return CGSize(width: l.width * (1 - w) + r.width * w, height: l.height * (1 - w) + r.height * w)
+    }
+
+    /// How far a key's own taps land from where its half's correction alone would put them.
+    private func deviation(_ letter: Character, from half: CGSize) -> CGSize {
+        guard let side = keys[String(letter)], side.count > 0 else { return .zero }
+        let trust = side.count / (side.count + Self.keyPriorWeight)
+        return CGSize(width: (side.dx - half.width) * trust, height: (side.dy - half.height) * trust)
+    }
+
+    /// What to subtract from a tap on this letter key.
+    public func correction(letter: Character, centre: CGPoint, midX: CGFloat, pitch: CGFloat) -> CGSize {
+        let half = correction(atX: centre.x, midX: midX, pitch: pitch)
+        let own = deviation(letter, from: half)
+        return Self.clamp(CGSize(width: half.width + own.width, height: half.height + own.height))
+    }
+
+    /// What to subtract from a tap at `point`: the halves' correction there, plus what the
+    /// letter keys around it have each learned, weighted by how close the tap is to where each
+    /// key's taps usually land. `letters` are the letter keys' middles; `pitch` the distance
+    /// from one key's middle to the next, across and down.
+    public func correction(at point: CGPoint, letters: [(letter: Character, centre: CGPoint)],
+                           midX: CGFloat, pitch: CGSize) -> CGSize {
+        let here = correction(atX: point.x, midX: midX, pitch: pitch.width)
+        guard !keys.isEmpty, !letters.isEmpty, pitch.width > 0, pitch.height > 0 else { return here }
+        var nearest = CGFloat.infinity
+        var found: [(distance: CGFloat, own: CGSize)] = []
+        for key in letters {
+            let half = correction(atX: key.centre.x, midX: midX, pitch: pitch.width)
+            let own = deviation(key.letter, from: half)
+            let dx = (point.x - (key.centre.x + half.width + own.width)) / pitch.width
+            let dy = (point.y - (key.centre.y + half.height + own.height)) / pitch.height
+            let d = dx * dx + dy * dy
+            nearest = min(nearest, d)
+            found.append((d, own))
+        }
+        var total: CGFloat = 0, sum = CGSize.zero
+        for f in found {
+            // (Relative to the nearest key, so a tap far from every letter takes that key's.)
+            let w = exp(-(f.distance - nearest) / (2 * Self.reach * Self.reach))
+            total += w
+            sum.width += f.own.width * w
+            sum.height += f.own.height * w
+        }
+        return Self.clamp(CGSize(width: here.width + sum.width / total, height: here.height + sum.height / total))
     }
 
     /// How far below the middle of the space bar its taps land.
@@ -166,11 +234,15 @@ public struct TouchBias: Codable, Equatable, Sendable {
     /// distance between key centres. Only taps that, once corrected, sit clearly on their key
     /// count: one near an edge may have been meant for the neighbour, and learning from those
     /// would drag the average towards whichever way the keys were already being misread.
-    public mutating func learn(offset: CGSize, leftHalf: Bool, pitch: CGSize) {
-        let now = correction(leftHalf: leftHalf)
+    /// `letter` is the key (to keep its own average too) and `applied` what was taken off the
+    /// tap when it was matched (the half's correction when not given).
+    public mutating func learn(offset: CGSize, leftHalf: Bool, pitch: CGSize,
+                               letter: Character? = nil, applied: CGSize? = nil) {
+        let now = applied ?? correction(leftHalf: leftHalf)
         guard abs(offset.width - now.width) < pitch.width * 0.45,
               abs(offset.height - now.height) < pitch.height * 0.42 else { return }
         if leftHalf { Self.add(offset, to: &left) } else { Self.add(offset, to: &right) }
+        if let letter { Self.add(offset, to: &keys[String(letter), default: Side()], window: 60) }
     }
 
     /// Records a tap on the space bar that landed `dy` below its middle.
@@ -179,10 +251,24 @@ public struct TouchBias: Codable, Equatable, Sendable {
         Self.add(CGSize(width: 0, height: dy), to: &bottom)
     }
 
-    private static func add(_ offset: CGSize, to side: inout Side) {
-        side.count = min(side.count + 1, 400)
+    /// Records a practice tap: the key that was meant is known, so every tap counts, and
+    /// counts double, wherever it landed.
+    public mutating func train(letter: Character, offset: CGSize, leftHalf: Bool) {
+        if leftHalf { Self.add(offset, to: &left, weight: 2) } else { Self.add(offset, to: &right, weight: 2) }
+        Self.add(offset, to: &keys[String(letter), default: Side()], weight: 2, window: 60)
+        practised += 1
+    }
+
+    /// Records a practice tap meant for the space bar that landed `dy` below its middle.
+    public mutating func trainBottom(dy: CGFloat) {
+        Self.add(CGSize(width: 0, height: dy), to: &bottom, weight: 2)
+        practised += 1
+    }
+
+    private static func add(_ offset: CGSize, to side: inout Side, weight: Double = 1, window: Double = 150) {
+        side.count = min(side.count + weight, 400)
         // A plain average at first, then a slow moving one that follows changes of grip.
-        let rate = 1 / min(side.count, 150)
+        let rate = min(1, weight / min(side.count, window))
         side.dx += (Double(offset.width) - side.dx) * rate
         side.dy += (Double(offset.height) - side.dy) * rate
     }

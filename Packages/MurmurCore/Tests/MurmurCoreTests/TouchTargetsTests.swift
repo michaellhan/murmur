@@ -98,6 +98,39 @@ final class TouchTargetsTests: XCTestCase {
         XCTAssertEqual(stored.correction(leftHalf: false).width, -2.9, accuracy: 0.1)
     }
 
+    func testTouchBiasLearnsEachKey() {
+        let pitch = CGSize(width: 39, height: 54)
+        let q = CGPoint(x: 23, y: 30), w = CGPoint(x: 62, y: 30), z = CGPoint(x: 82, y: 138)
+        let letters: [(letter: Character, centre: CGPoint)] = [("q", q), ("w", w), ("z", z)]
+        // With nothing learned per key, it is the thumb's correction alone.
+        XCTAssertEqual(TouchBias().correction(at: q, letters: letters, midX: 201, pitch: pitch),
+                       TouchBias().correction(leftHalf: true))
+        // The top row hit low and the bottom row hit high: each gets its own correction, which
+        // one average for the thumb can't give.
+        var bias = TouchBias()
+        for _ in 0..<30 {
+            bias.train(letter: "q", offset: CGSize(width: 0, height: 9), leftHalf: true)
+            bias.train(letter: "w", offset: CGSize(width: 0, height: 9), leftHalf: true)
+            bias.train(letter: "z", offset: CGSize(width: -4, height: -7), leftHalf: true)
+        }
+        XCTAssertEqual(bias.practised, 90)
+        let top = bias.correction(at: CGPoint(x: q.x, y: q.y + 9), letters: letters, midX: 201, pitch: pitch)
+        XCTAssertEqual(top.height, 9, accuracy: 1.2)
+        let low = bias.correction(at: CGPoint(x: z.x - 4, y: z.y - 7), letters: letters, midX: 201, pitch: pitch)
+        XCTAssertEqual(low.height, -7, accuracy: 1.2)
+        XCTAssertEqual(low.width, -4, accuracy: 1.2)
+        XCTAssertEqual(bias.correction(letter: "z", centre: z, midX: 201, pitch: 39).height, low.height, accuracy: 0.3)
+        // A tap far from every letter (on the space bar) takes the nearest key's.
+        let far = bias.correction(at: CGPoint(x: 200, y: 200), letters: letters, midX: 201, pitch: pitch)
+        XCTAssertEqual(far.height, low.height, accuracy: 4)
+        // Everyday typing keeps each key's average too, and it survives storage.
+        bias.learn(offset: CGSize(width: 0, height: 9), leftHalf: true, pitch: pitch, letter: "e",
+                   applied: CGSize(width: 0, height: 5))
+        XCTAssertEqual(bias.keys["e"]?.count, 1)
+        let data = try! JSONEncoder().encode(bias)
+        XCTAssertEqual(try! JSONDecoder().decode(TouchBias.self, from: data), bias)
+    }
+
     func testTypingStatsAddUp() {
         var a = TypingStats()
         a.letters = 10

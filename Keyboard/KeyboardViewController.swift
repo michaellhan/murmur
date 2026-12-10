@@ -45,6 +45,8 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         model.appear()
+        // The app's practice page may have taught the keys this person's aim since last time.
+        keys()?.reloadAim()
     }
 
     override func viewDidAppear(_ animated: Bool) {
