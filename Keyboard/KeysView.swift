@@ -32,8 +32,12 @@ enum GridMetrics {
     static let edge: CGFloat = 6.67
     /// Space between keys in a row.
     static let gap: CGFloat = 6
-    /// Space between rows (portrait; landscape uses `rowGapCompact`).
-    static let rowGap: CGFloat = 11.67
+    /// Space between rows (portrait; landscape uses `rowGapCompact`). Apple's measures 34 px
+    /// at 3x on the phone.
+    static let rowGap: CGFloat = 11.33
+    /// Apple's row pitch in portrait. Taps split between rows where Apple's do (halfway across
+    /// Apple's gap), even though iOS won't let our bottom row reach as low as Apple's.
+    static let applePitch: CGFloat = 54
     static let rowGapCompact: CGFloat = 6
     static let corner: CGFloat = 8
     static let letterFont: CGFloat = 25.5
@@ -187,9 +191,15 @@ final class KeysView: UIView {
     private func key(at point: CGPoint) -> (row: Int, col: Int)? {
         guard !rows.isEmpty, caps.count == rows.count else { return nil }
         var row = rows.count - 1
+        let frames = caps.map { $0.first(where: { !$0.isHidden })?.frame ?? .zero }
+        let portrait = bounds.height > 170
         for r in 0..<rows.count {
-            let frame = caps[r].first(where: { !$0.isHidden })?.frame ?? .zero
-            if point.y < frame.maxY + GridMetrics.rowGap / 2 { row = r; break }
+            var boundary = frames[r].maxY + GridMetrics.rowGap / 2
+            if portrait, r + 1 < rows.count {
+                let apple = frames[0].minY + CGFloat(r + 1) * GridMetrics.applePitch - GridMetrics.rowGap / 2
+                boundary = min(max(apple, frames[r].maxY), frames[r + 1].minY)
+            }
+            if point.y < boundary { row = r; break }
         }
         var best: (col: Int, distance: CGFloat)?
         for (c, cap) in caps[row].enumerated() where !rows[row][c].isSpacer {
@@ -554,7 +564,7 @@ final class KeyCap: UIView {
         case .globe:
             icon.image = UIImage(systemName: "globe", withConfiguration: symbol)
         case .emoji:
-            icon.image = UIImage(systemName: "face.smiling", withConfiguration: symbol)
+            icon.image = Self.emojiGlyph
         case .mic:
             icon.image = UIImage(systemName: "mic.fill", withConfiguration: symbol)
             icon.tintColor = labels.micEnabled ? KeyCap.cobalt(for: traitCollection) : .tertiaryLabel
@@ -564,7 +574,8 @@ final class KeyCap: UIView {
             case .numbers: label.text = "123"
             case .symbols: label.text = "#+="
             }
-            label.font = .systemFont(ofSize: GridMetrics.functionFont)
+            // Apple's 123 is larger than its other function labels (measured 18 pt).
+            label.font = .systemFont(ofSize: 18)
         case .mode:
             // Both scripts on the key at one visual size (a Chinese character reads larger than
             // Latin capitals at the same point size), the active one solid, the other dimmed.
@@ -593,6 +604,34 @@ final class KeyCap: UIView {
         applyColors()
         setNeedsLayout()
     }
+
+    /// Apple's emoji key: a grinning face (open mouth, teeth), not SF Symbols' plain smile.
+    static let emojiGlyph: UIImage = {
+        let s: CGFloat = 19
+        let image = UIGraphicsImageRenderer(size: CGSize(width: s, height: s)).image { context in
+            let cg = context.cgContext
+            UIColor.black.setStroke()
+            UIColor.black.setFill()
+            let face = UIBezierPath(ovalIn: CGRect(x: 0.85, y: 0.85, width: s - 1.7, height: s - 1.7))
+            face.lineWidth = 1.6
+            face.stroke()
+            UIBezierPath(ovalIn: CGRect(x: 5.6, y: 5.4, width: 2.0, height: 3.1)).fill()
+            UIBezierPath(ovalIn: CGRect(x: 11.4, y: 5.4, width: 2.0, height: 3.1)).fill()
+            let mouth = UIBezierPath()
+            mouth.move(to: CGPoint(x: 4.5, y: 10.4))
+            mouth.addLine(to: CGPoint(x: 14.5, y: 10.4))
+            mouth.addArc(withCenter: CGPoint(x: 9.5, y: 10.4), radius: 5, startAngle: 0, endAngle: .pi, clockwise: true)
+            mouth.close()
+            mouth.fill()
+            // The teeth: a band cut out of the top of the mouth.
+            cg.saveGState()
+            mouth.addClip()
+            cg.setBlendMode(.clear)
+            cg.fill(CGRect(x: 5.6, y: 11.3, width: 7.8, height: 1.5))
+            cg.restoreGState()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }()
 
     static func cobalt(for traits: UITraitCollection) -> UIColor {
         traits.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1)

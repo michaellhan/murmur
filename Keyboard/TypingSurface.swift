@@ -261,7 +261,8 @@ enum KeyMetrics {
     // so they're 1 pt shorter than Apple's: the top row lines up exactly and the bottom row sits
     // 4 pt high.
     static let barHeight: CGFloat = 45.7
-    static let keysTop: CGFloat = 6
+    // 5.33: the top row starts level with Apple's (measured at 3x).
+    static let keysTop: CGFloat = 5.33
     static let keysBottom: CGFloat = 0
     static let overhang: CGFloat = 0
     static let total: CGFloat = 252
