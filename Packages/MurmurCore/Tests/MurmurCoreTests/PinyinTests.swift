@@ -11,6 +11,48 @@ final class PinyinTests: XCTestCase {
         return try! PinyinDictionary(contentsOf: url)
     }()
 
+    /// The dictionary with the bundled word-pair model, as the keyboard runs it.
+    static let withModel: PinyinDictionary = {
+        let res = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Keyboard/Resources")
+        let model = try! PinyinLanguageModel(contentsOf: res.appendingPathComponent("pinyin-lm.bin"))
+        return try! PinyinDictionary(contentsOf: res.appendingPathComponent("pinyin.tsv"), model: model)
+    }()
+
+    private func lm(_ input: String, _ n: Int = 1, context: String = "") -> [String] {
+        Array(Self.withModel.candidates(for: input, context: context).prefix(n).map(\.text))
+    }
+
+    func testModelPhrases() {
+        let first: [(String, String)] = [
+            ("wysjl", "我要睡觉了"), ("woysjl", "我要睡觉了"), ("woyaoshuijiaole", "我要睡觉了"),
+            ("nhm", "你好吗"), ("wzdl", "我知道了"), ("nzgsm", "你在干什么"), ("wbzd", "我不知道"),
+            ("xxn", "谢谢你"), ("dbq", "对不起"), ("wxhn", "我喜欢你"), ("tbl", "太棒了"), ("wll", "我来了"),
+            ("zmyl", "怎么样了"), ("mgxd", "没关系的"), ("hd", "好的"), ("wzzl", "我在这里"),
+            ("wmmtjqcfb", "我们明天就去吃饭吧"),
+            ("jintiantianqihenhao", "今天天气很好"), ("woaini", "我爱你"), ("nihaoma", "你好吗"),
+            ("wojuedezhegebucuo", "我觉得这个不错"), ("xianzaijidianle", "现在几点了"),
+            ("tamenzaiganshenme", "他们在干什么"), ("woxiangchifan", "我想吃饭"), ("dajiahao", "大家好"),
+            ("meiguanxi", "没关系"), ("xiexieni", "谢谢你"), ("wohenxiangni", "我很想你"),
+        ]
+        for (input, want) in first {
+            XCTAssertEqual(lm(input).first, want, "\(input): \(lm(input, 3))")
+        }
+        for (input, want) in [("zgr", "中国人"), ("hhxx", "好好学习"), ("nqnl", "你去哪了")] {
+            XCTAssertTrue(lm(input, 3).contains(want), "\(input): \(lm(input, 3))")
+        }
+    }
+
+    func testModelUsesTextBefore() {
+        XCTAssertEqual(lm("shi", context: "我"), ["是"])
+        XCTAssertEqual(lm("ma", context: "你好"), ["吗"])
+        XCTAssertEqual(lm("le", context: "吃饭"), ["了"])
+        // Typing in an empty field, or after punctuation or English, starts a sentence.
+        XCTAssertEqual(lm("wysjl", context: "OK. "), ["我要睡觉了"])
+    }
+
     private func top(_ input: String, _ n: Int = 1) -> [String] {
         Array(Self.dict.candidates(for: input).prefix(n).map(\.text))
     }

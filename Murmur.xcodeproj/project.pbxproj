@@ -18,11 +18,13 @@
 		20763A8B5B0567DABEC5F223 /* pinyin.tsv in Resources */ = {isa = PBXBuildFile; fileRef = C2DF4140023670CBE73B0B56 /* pinyin.tsv */; };
 		2323F0A43252F7C84E6C2D55 /* pinyin-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1495B39BF9484796B37B5CD /* pinyin-NOTICE.txt */; };
 		2719D304D0B7A9938AD33B51 /* Typist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B00E23460F58C426C9BFDF7 /* Typist.swift */; };
+		29843FE67C673350AEFCB28C /* pinyin-lm.bin in Resources */ = {isa = PBXBuildFile; fileRef = 5B3E576811DAB8ECED8FE18A /* pinyin-lm.bin */; };
 		2AEAEE17DA4788434C14787D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B037767311A660B55ED78B1F /* Assets.xcassets */; };
 		2B571C513430380AC19B8FA8 /* KeyLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C86A275130EBDF626DCE7ED /* KeyLayout.swift */; };
 		2F417D0F83F738131D8B2DE1 /* MurmurKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 05AD0D5776C091609CEE64DC /* MurmurKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		30B6E5C442A23591EBAE77E0 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF331963D1F614BA7BA95B4B /* KeyboardViewController.swift */; };
 		36F13EEB3D5C47A8A6B95332 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EFF8391741E26DAA989862F /* ContentView.swift */; };
+		40ABB0EDD375DA1C1922EE41 /* pinyin-lm.bin in Resources */ = {isa = PBXBuildFile; fileRef = 5B3E576811DAB8ECED8FE18A /* pinyin-lm.bin */; };
 		42D65E080540C9A74BB4B702 /* DictationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BD48CED763AE1887D1E8350 /* DictationEngine.swift */; };
 		448A0331D53A337D71962D03 /* TextTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F1C387287220401B8C249E4 /* TextTarget.swift */; };
 		4BCB166B90A313DDF0352D34 /* emoji-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 1A189BAA4BDDB024D286923D /* emoji-NOTICE.txt */; };
@@ -81,6 +83,7 @@
 		3A267472628CA10EB038402A /* NextWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextWords.swift; sourceTree = "<group>"; };
 		3B43457BC7F6109B363B070B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		5683F746248323D385E80F59 /* AudioCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCapture.swift; sourceTree = "<group>"; };
+		5B3E576811DAB8ECED8FE18A /* pinyin-lm.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "pinyin-lm.bin"; sourceTree = "<group>"; };
 		5F1C387287220401B8C249E4 /* TextTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextTarget.swift; sourceTree = "<group>"; };
 		5FA6A95B61B14D7DDC0FC96A /* KeyboardModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardModel.swift; sourceTree = "<group>"; };
 		6FF7B15C22D1FD9136BB13BC /* MurmurCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MurmurCore; path = Packages/MurmurCore; sourceTree = SOURCE_ROOT; };
@@ -139,6 +142,7 @@
 			children = (
 				1A189BAA4BDDB024D286923D /* emoji-NOTICE.txt */,
 				9CD3425E2340FFEB1B5C227F /* emoji.tsv */,
+				5B3E576811DAB8ECED8FE18A /* pinyin-lm.bin */,
 				A1495B39BF9484796B37B5CD /* pinyin-NOTICE.txt */,
 				C2DF4140023670CBE73B0B56 /* pinyin.tsv */,
 			);
@@ -306,6 +310,7 @@
 				6A5C135E7DB139AA83038739 /* emoji-NOTICE.txt in Resources */,
 				9A4598D784F4E2B68764EFD4 /* emoji.tsv in Resources */,
 				03791AFB1415A5A2EAC5C400 /* pinyin-NOTICE.txt in Resources */,
+				29843FE67C673350AEFCB28C /* pinyin-lm.bin in Resources */,
 				20763A8B5B0567DABEC5F223 /* pinyin.tsv in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -318,6 +323,7 @@
 				4BCB166B90A313DDF0352D34 /* emoji-NOTICE.txt in Resources */,
 				1342C5C28A73461B72A765FC /* emoji.tsv in Resources */,
 				2323F0A43252F7C84E6C2D55 /* pinyin-NOTICE.txt in Resources */,
+				40ABB0EDD375DA1C1922EE41 /* pinyin-lm.bin in Resources */,
 				59809F52C53056DAC63750F5 /* pinyin.tsv in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

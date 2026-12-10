@@ -31,6 +31,10 @@ public final class PinyinDictionary: @unchecked Sendable {
     private let words: [String]
     private let logFreq: [Float]
     private let logTotal: Float
+    /// Word-pair statistics, when bundled; `entryWord` maps each entry to its id there.
+    private let model: PinyinLanguageModel?
+    private let entryWord: [UInt16]
+    private static let noWord = UInt16.max
 
     /// Extra weight for words the person has picked before (text → log-scale bonus).
     public var boost: [String: Float] = [:]
@@ -43,9 +47,11 @@ public final class PinyinDictionary: @unchecked Sendable {
     private static let partialPenalty: Float = 2
     /// How many whole-input sentence guesses lead the candidate bar.
     static let sentenceCount = 3
+    /// Paths kept per position, and words tried per step, when the word-pair model is on.
+    static let modelBeam = 20
 
     /// Parses lines of "syllables<TAB>word<TAB>frequency", syllables separated by spaces.
-    public init(tsv: String) {
+    public init(tsv: String, model: PinyinLanguageModel? = nil) {
         var rows: [(sylls: [Substring], word: String, freq: Float)] = []
         rows.reserveCapacity(60_000)
         var names = Set<String>()
@@ -95,22 +101,34 @@ public final class PinyinDictionary: @unchecked Sendable {
         self.start = start
         self.length = length
         self.words = words
+        var entryWord = [UInt16](repeating: Self.noWord, count: words.count)
+        if let model {
+            for i in words.indices {
+                guard let id = model.id(of: words[i]) else { continue }
+                entryWord[i] = id
+                logFreq[i] += model.unigramAdjustment(id)
+            }
+        }
+
         self.logFreq = logFreq
         self.logTotal = log(max(total, 1))
+        self.model = model
+        self.entryWord = entryWord
     }
 
-    public convenience init(contentsOf url: URL) throws {
-        self.init(tsv: try String(contentsOf: url, encoding: .utf8))
+    public convenience init(contentsOf url: URL, model: PinyinLanguageModel? = nil) throws {
+        self.init(tsv: try String(contentsOf: url, encoding: .utf8), model: model)
     }
 
     public var count: Int { words.count }
 
     // MARK: Candidates
 
-    /// Candidates for the typed input, best first: a whole-sentence guess when several words are
-    /// needed, then words covering all of the input, then words covering a leading part of it
-    /// (longest first), so picking one leaves the rest still being typed.
-    public func candidates(for raw: String, limit: Int = 80) -> [PinyinCandidate] {
+    /// Candidates for the typed input, best first: the likeliest readings of the whole input
+    /// (one word or several), then the other words covering all of it, then words covering a
+    /// leading part of it (longest first), so picking one leaves the rest still being typed.
+    /// `context` is the text before the input, which the word-pair model conditions on.
+    public func candidates(for raw: String, context: String? = nil, limit: Int = 80) -> [PinyinCandidate] {
         let input = Input(raw)
         guard !input.letters.isEmpty else { return [] }
 
@@ -130,16 +148,9 @@ public final class PinyinDictionary: @unchecked Sendable {
             out.append(PinyinCandidate(text: text, consumed: consumed))
         }
 
-        // Multi-word guesses for the whole input, best first; one dictionary word covering all
-        // of it goes ahead of any guess it outscores.
         let full = input.raw.count
-        let bestWhole = ranked.first { $0.consumed == full }
-        var wholeAdded = false
-        for sentence in sentences(for: input, keep: Self.sentenceCount) where sentence.words > 1 {
-            if !wholeAdded, let bestWhole, bestWhole.score - logTotal >= sentence.score {
-                add(bestWhole.text, full)
-                wholeAdded = true
-            }
+        let start = context.flatMap { model?.context(before: $0) } ?? Self.noWord
+        for sentence in sentences(for: input, keep: Self.sentenceCount, context: start) {
             add(sentence.text, full)
         }
         for item in ranked {
@@ -272,17 +283,20 @@ public final class PinyinDictionary: @unchecked Sendable {
     /// The likeliest runs of words covering all of the input, best first (up to `keep`). Syllables
     /// may be typed as initials ("wysjl" → 我要睡觉了); each costs `abbreviationPenalty`, so full
     /// spellings win when they are typed.
-    private func sentences(for input: Input, keep: Int) -> [(text: String, words: Int, score: Float)] {
+    /// With a word-pair model each step also scores how well a word follows the one before it
+    /// (`context` is the word before the input, or `noWord`).
+    private func sentences(for input: Input, keep: Int, context: UInt16) -> [(text: String, words: Int, score: Float)] {
         struct Path {
             let score: Float
             let from: Int
             let rank: Int
             let entry: Int
+            let word: UInt16
         }
         let n = input.letters.count
-        let beam = keep + 2
+        let beam = model == nil ? keep + 2 : Self.modelBeam
         var paths = [[Path]](repeating: [], count: n + 1)
-        paths[0] = [Path(score: 0, from: -1, rank: -1, entry: -1)]
+        paths[0] = [Path(score: 0, from: -1, rank: -1, entry: -1, word: context)]
         for i in 0..<n where !paths[i].isEmpty {
             // The strongest few words per end position.
             var top: [Int: [Match]] = [:]
@@ -295,8 +309,13 @@ public final class PinyinDictionary: @unchecked Sendable {
                 var next = paths[end]
                 for (rank, p) in paths[i].enumerated() {
                     for m in words {
-                        next.append(Path(score: p.score + m.score - logTotal,
-                                         from: i, rank: rank, entry: m.entry))
+                        let w = entryWord[m.entry]
+                        var pair: Float = 0
+                        if let model, p.word != Self.noWord, w != Self.noWord {
+                            pair = model.adjustment(after: p.word, w)
+                        }
+                        next.append(Path(score: p.score + m.score - logTotal + pair,
+                                         from: i, rank: rank, entry: m.entry, word: w))
                     }
                 }
                 next.sort { $0.score > $1.score }

@@ -305,7 +305,8 @@ final class Typist: ObservableObject {
             var guardCount = 0
             while composer.isComposing, guardCount < 20 {
                 guardCount += 1
-                guard let first = Self.dictionary?.candidates(for: composer.pending, limit: 1).first,
+                guard let first = Self.dictionary?.candidates(for: composer.pending, context: compositionContext,
+                                                              limit: 1).first,
                       !composer.pending.isEmpty else {
                     proxy?.insertText(composer.commitRaw())
                     break
@@ -334,7 +335,13 @@ final class Typist: ObservableObject {
             refreshContext()
             return
         }
-        candidates = Self.dictionary?.candidates(for: composer.pending) ?? []
+        candidates = Self.dictionary?.candidates(for: composer.pending, context: compositionContext) ?? []
+    }
+
+    /// The text the pinyin being typed follows: the field's text before the cursor plus the words
+    /// already picked from this composition (the word-pair model conditions on its last word).
+    private var compositionContext: String {
+        (proxy?.documentContextBeforeInput ?? "") + composer.pickedText
     }
 
     private func refreshContext() {
@@ -527,8 +534,10 @@ final class Typist: ObservableObject {
             return
         }
         guard let url = Bundle.main.url(forResource: "pinyin", withExtension: "tsv") else { return }
+        let modelURL = Bundle.main.url(forResource: "pinyin-lm", withExtension: "bin")
         Task.detached(priority: .userInitiated) {
-            let dict = try? PinyinDictionary(contentsOf: url)
+            let model = modelURL.flatMap { try? PinyinLanguageModel(contentsOf: $0) }
+            let dict = try? PinyinDictionary(contentsOf: url, model: model)
             await MainActor.run {
                 guard let dict else { return }
                 dict.boost = Self.boosts()

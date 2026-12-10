@@ -8,7 +8,9 @@ let package = Package(
         .library(name: "MurmurCore", targets: ["MurmurCore"]),
     ],
     targets: [
-        .target(name: "MurmurCore"),
+        // Optimized even in Debug: the keyboard runs the pinyin decoder on every keystroke, and
+        // unoptimized it is ~10x slower.
+        .target(name: "MurmurCore", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         .testTarget(name: "MurmurCoreTests", dependencies: ["MurmurCore"]),
     ]
 )
