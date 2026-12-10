@@ -145,18 +145,6 @@ private struct LyricStrip: View {
     }
 }
 
-private extension View {
-    /// iOS 26+ blurs scroll content under a scroll view's edges; inside a keyboard that reads
-    /// as smeared text. The strip does its own fade instead.
-    @ViewBuilder func hidingSystemScrollEdgeEffect() -> some View {
-        if #available(iOS 26.0, *) {
-            scrollEdgeEffectHidden(true, for: .all)
-        } else {
-            self
-        }
-    }
-}
-
 private struct MicButton: View {
     let phase: Phase
     let enabled: Bool

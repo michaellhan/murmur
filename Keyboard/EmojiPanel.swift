@@ -118,6 +118,7 @@ struct EmojiPanel: View {
                 .padding(.horizontal, 6)
             }
             .scrollIndicators(.hidden)
+            .hidingSystemScrollEdgeEffect()
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in
                 let column = Int((x + cell * 2) / cell)
                 let index = columnsBefore.firstIndex { column < $0 } ?? sections.count - 1

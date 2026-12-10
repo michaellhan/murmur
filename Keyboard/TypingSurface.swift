@@ -106,6 +106,7 @@ private struct TopBar: View {
                 }
             }
             .scrollIndicators(.hidden)
+            .hidingSystemScrollEdgeEffect()
             .id(typist.composer.pending + typist.composer.pickedText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -226,6 +227,7 @@ private struct CandidateGrid: View {
             }
         }
         .scrollIndicators(.hidden)
+        .hidingSystemScrollEdgeEffect()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -260,5 +262,18 @@ struct KeyPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .brightness(configuration.isPressed ? -0.1 : 0)
+    }
+}
+
+extension View {
+    /// iOS 26+ blurs scroll content under a scroll view's edges; inside a keyboard that reads
+    /// as smeared text. Every scroll view in the keyboard (candidates,
+    /// emoji, the dictation strip) turns it off.
+    @ViewBuilder func hidingSystemScrollEdgeEffect() -> some View {
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectHidden(true, for: .all)
+        } else {
+            self
+        }
     }
 }
