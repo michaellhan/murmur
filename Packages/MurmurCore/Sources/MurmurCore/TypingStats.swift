@@ -91,17 +91,32 @@ public struct TypingStats: Codable, Equatable, Sendable {
     /// Touches within 24 pt of the screen's left or right edge, and the rest.
     public var edge = Delivery()
     public var middle = Delivery()
-    /// Touches heard through the gesture recognizer, and through the view's own touch methods.
+    /// Touches heard through the key grid's gesture recognizer, through the one on the
+    /// keyboard's root view, and through the view's own touch methods.
     public var viaRecognizer = 0
+    public var viaRoot = 0
     public var viaView = 0
+    /// The same, for touches within 24 pt of the screen's edge only.
+    public var edgeViaRecognizer = 0
+    public var edgeViaRoot = 0
+    public var edgeViaView = 0
     /// The learned thumb offsets at the time of the last save.
     public var aim = TouchBias()
 
     public init() {}
 
     public mutating func noteDelivery(ms: Double, edge isEdge: Bool, viaRecognizer recognizer: Bool) {
+        noteDelivery(ms: ms, edge: isEdge, source: recognizer ? 0 : 2)
+    }
+
+    /// `source`: 0 the key grid's recognizer, 1 the root view's, 2 the view's own touch methods.
+    public mutating func noteDelivery(ms: Double, edge isEdge: Bool, source: Int) {
         if isEdge { edge.note(ms) } else { middle.note(ms) }
-        if recognizer { viaRecognizer += 1 } else { viaView += 1 }
+        switch source {
+        case 0: viaRecognizer += 1; if isEdge { edgeViaRecognizer += 1 }
+        case 1: viaRoot += 1; if isEdge { edgeViaRoot += 1 }
+        default: viaView += 1; if isEdge { edgeViaView += 1 }
+        }
     }
 
     /// Adds another stretch of typing to these totals (`since` and `aim` are left alone).
@@ -120,6 +135,10 @@ public struct TypingStats: Codable, Equatable, Sendable {
         middle.add(other.middle)
         viaRecognizer += other.viaRecognizer
         viaView += other.viaView
+        viaRoot += other.viaRoot
+        edgeViaRecognizer += other.edgeViaRecognizer
+        edgeViaRoot += other.edgeViaRoot
+        edgeViaView += other.edgeViaView
         for i in cells.indices where i < other.cells.count { cells[i].add(other.cells[i]) }
     }
 }

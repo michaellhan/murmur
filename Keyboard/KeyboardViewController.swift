@@ -50,7 +50,66 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         deliverEdgeTouchesAtOnce()
+        listenAtTheWindow()
+        #if DEBUG
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.writeTouchDiagnostics() }
+        #endif
     }
+
+    /// Near the screen's edges the system can give a touch to a view above the key grid, where
+    /// the grid's own recognizer never hears of it (taps left of a, on the outer half of q, p,
+    /// shift and delete typed nothing). A second listener on the keyboard's window hears every
+    /// touch and passes those over the grid along.
+    private weak var listeningWindow: UIWindow?
+    private weak var keysCache: KeysView?
+    private func listenAtTheWindow() {
+        guard let window = view.window, window !== listeningWindow else { return }
+        let listener = TouchForwarder(target: nil, action: nil)
+        listener.findKeys = { [weak self] in self?.keys() }
+        listener.keyboardRoot = view
+        window.addGestureRecognizer(listener)
+        listeningWindow = window
+    }
+
+    private func keys() -> KeysView? {
+        if let cached = keysCache, cached.window != nil { return cached }
+        func find(_ v: UIView) -> KeysView? {
+            if let k = v as? KeysView { return k }
+            for sub in v.subviews { if let k = find(sub) { return k } }
+            return nil
+        }
+        keysCache = find(view)
+        return keysCache
+    }
+
+    #if DEBUG
+    /// What the phone does with touches near the edges, written where it can be copied off
+    /// (the group's Library folder): which view each point goes to, and the gesture recognizers
+    /// above the keys. No text, nothing about what was typed.
+    private func writeTouchDiagnostics() {
+        guard let window = view.window, let keys = keys(),
+              let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: MurmurIDs.appGroup) else { return }
+        var lines = ["window \(type(of: window)) \(window.bounds.size) safe \(window.safeAreaInsets)",
+                     "keys frame in window \(keys.convert(keys.bounds, to: window)) root \(view.convert(view.bounds, to: window))"]
+        var chain: UIView? = keys
+        while let v = chain {
+            let recognizers = (v.gestureRecognizers ?? []).map {
+                "\(type(of: $0))(delays \($0.delaysTouchesBegan), on \($0.isEnabled))" }.joined(separator: ", ")
+            lines.append("  \(type(of: v)) \(v.frame) clips \(v.clipsToBounds) [\(recognizers)]")
+            chain = v.superview
+        }
+        let rowY = keys.bounds.height * 0.45
+        for y in [keys.bounds.height * 0.2, rowY, keys.bounds.height * 0.9] {
+            for x in [1, 5, 10, 15, 20, 26, 40, keys.bounds.width - 20, keys.bounds.width - 10, keys.bounds.width - 5, keys.bounds.width - 1] {
+                let p = keys.convert(CGPoint(x: x, y: y), to: window)
+                let hit = window.hitTest(p, with: nil)
+                let kind = hit.map { h in h === keys || h.isDescendant(of: keys) ? "keys" : (keys.isDescendant(of: h) ? "above keys" : (h.isDescendant(of: view) ? "other keyboard view" : "system")) } ?? "none"
+                lines.append("hit x \(Int(x)) y \(Int(y)): \(hit.map { String(describing: type(of: $0)) } ?? "nil") (\(kind))")
+            }
+        }
+        try? lines.joined(separator: "\n").write(to: group.appendingPathComponent("Library/kbdiag.txt"), atomically: true, encoding: .utf8)
+    }
+    #endif
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()

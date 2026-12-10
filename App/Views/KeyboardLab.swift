@@ -500,6 +500,16 @@ private final class LabModel: ObservableObject {
         await check("the space bar keeps its own aim", " ")
         keys.debugSetAim(nil)
 
+        // The margins beside the end keys belong to those keys, as on Apple's keyboard.
+        let ka = frame("a"), kl = frame("l"), kq = frame("q"), kp = frame("p"), wide = keys.bounds.width
+        await tap(CGPoint(x: 2, y: ka.midY))
+        await tap(CGPoint(x: ka.minX - 4, y: ka.midY))
+        await tap(CGPoint(x: wide - 2, y: kl.midY))
+        await tap(CGPoint(x: 0.5, y: kq.midY))
+        await tap(CGPoint(x: wide - 0.5, y: kp.midY))
+        await tap(CGPoint(x: -3, y: ka.midY))
+        await check("taps in the margins beside a, l, q and p type them", "aalqpa")
+
         finish()
     }
 

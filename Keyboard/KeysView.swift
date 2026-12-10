@@ -352,47 +352,65 @@ final class KeysView: UIView {
     // Each finger is known by an id (its UITouch, or a stand-in from the test page) and a point
     // in this view.
 
-    func began(_ touches: Set<UITouch>, viaRecognizer: Bool = false) {
+    /// A touch can reach the keys three ways: this view's own gesture recognizer (at once), one
+    /// on the keyboard's root view (for touches the system hands to a view above this one, as
+    /// it can near the screen's edges), and the view's own touch methods (which can come late).
+    /// Whichever hears of a touch first owns it to the end; the others leave it alone.
+    enum TouchSource { case recognizer, root, view }
+    private var owners: [ObjectIdentifier: TouchSource] = [:]
+
+    func began(_ touches: Set<UITouch>, from source: TouchSource) {
+        let fresh = touches.filter { owners[ObjectIdentifier($0)] == nil }
+        guard !fresh.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        for touch in touches {
+        for touch in fresh {
+            owners[ObjectIdentifier(touch)] = source
             let x = touch.location(in: self).x
             stats.noteDelivery(ms: (now - touch.timestamp) * 1000, edge: x < 24 || x > bounds.width - 24,
-                               viaRecognizer: viaRecognizer)
+                               source: source == .recognizer ? 0 : (source == .root ? 1 : 2))
         }
         // Fingers that land in the same instant come as a set: take them in the order they landed.
-        touchBegan(touches.sorted { $0.timestamp < $1.timestamp }.map { (ObjectIdentifier($0), $0.location(in: self)) })
+        touchBegan(fresh.sorted { $0.timestamp < $1.timestamp }.map { (ObjectIdentifier($0), $0.location(in: self)) })
     }
 
-    func moved(_ touches: Set<UITouch>) {
-        for touch in touches { touchMoved(ObjectIdentifier(touch), at: touch.location(in: self)) }
+    func moved(_ touches: Set<UITouch>, from source: TouchSource) {
+        for touch in touches where owners[ObjectIdentifier(touch)] == source {
+            touchMoved(ObjectIdentifier(touch), at: touch.location(in: self))
+        }
     }
 
-    func ended(_ touches: Set<UITouch>) {
-        for touch in touches { touchEnded(ObjectIdentifier(touch)) }
+    func ended(_ touches: Set<UITouch>, from source: TouchSource) {
+        for touch in touches where owners[ObjectIdentifier(touch)] == source {
+            owners[ObjectIdentifier(touch)] = nil
+            touchEnded(ObjectIdentifier(touch))
+        }
     }
 
-    func cancelled(_ touches: Set<UITouch>) {
-        for touch in touches { touchCancelled(ObjectIdentifier(touch)) }
+    func cancelled(_ touches: Set<UITouch>, from source: TouchSource) {
+        for touch in touches where owners[ObjectIdentifier(touch)] == source {
+            owners[ObjectIdentifier(touch)] = nil
+            touchCancelled(ObjectIdentifier(touch))
+        }
     }
 
-    // If the forwarder is ever not told about touches, the view's own touch methods take over.
-    fileprivate var forwarderDelivers = false
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !forwarderDelivers { began(touches) }
+    /// Whether a touch that the system gave to some other view is still one for the keys: it is
+    /// over the key grid (or just off its sides), and the view it went to is one the grid sits
+    /// inside, not a button or panel of its own.
+    func shouldAdopt(_ touch: UITouch, keyboardRoot: UIView?) -> Bool {
+        guard window != nil, !isHidden, alpha > 0.01, owners[ObjectIdentifier(touch)] == nil else { return false }
+        if let hit = touch.view, !(hit === self || isDescendant(of: hit) || hit.isDescendant(of: self)) {
+            // Some other view: fine if it is the system's (outside the keyboard's own views),
+            // not if it is one of the keyboard's own buttons or panels.
+            guard let keyboardRoot, !hit.isDescendant(of: keyboardRoot) else { return false }
+        }
+        let p = touch.location(in: self)
+        return p.y >= 0 && p.y <= bounds.height && p.x >= -40 && p.x <= bounds.width + 40
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !forwarderDelivers { moved(touches) }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !forwarderDelivers { ended(touches) }
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if !forwarderDelivers { cancelled(touches) }
-    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { began(touches, from: .view) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { moved(touches, from: .view) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { ended(touches, from: .view) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { cancelled(touches, from: .view) }
 
     func touchBegan(_ touches: [(id: ObjectIdentifier, point: CGPoint)]) {
         for (id, raw) in touches {
@@ -1236,6 +1254,12 @@ private final class AlternatesPopup: UIView {
 /// told at once. It never recognizes anything itself, so it can't block or be blocked.
 final class TouchForwarder: UIGestureRecognizer {
     weak var keys: KeysView?
+    /// On the keyboard's root view: finds the key grid itself, and takes only touches that the
+    /// system gave to a view above the grid.
+    var findKeys: (() -> KeysView?)?
+    weak var keyboardRoot: UIView?
+    private var source: KeysView.TouchSource { findKeys == nil ? .recognizer : .root }
+    private var target: KeysView? { keys ?? findKeys?() }
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
@@ -1245,12 +1269,12 @@ final class TouchForwarder: UIGestureRecognizer {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        keys?.forwarderDelivers = true
-        keys?.began(touches, viaRecognizer: true)
+        guard let keys = target else { return }
+        keys.began(findKeys == nil ? touches : touches.filter { keys.shouldAdopt($0, keyboardRoot: keyboardRoot) }, from: source)
     }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { keys?.moved(touches) }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { keys?.ended(touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { keys?.cancelled(touches) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { target?.moved(touches, from: source) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { target?.ended(touches, from: source) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { target?.cancelled(touches, from: source) }
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
