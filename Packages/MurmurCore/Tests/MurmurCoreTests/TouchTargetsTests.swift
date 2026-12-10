@@ -59,26 +59,43 @@ final class TouchTargetsTests: XCTestCase {
 
     func testTouchBiasLearnsASteadyMiss() {
         var bias = TouchBias()
-        // Nothing is corrected until there's enough to go on.
-        for _ in 0..<30 { bias.learn(offset: CGSize(width: 3, height: 8), leftHalf: true, pitch: pitch) }
-        XCTAssertEqual(bias.correction(leftHalf: true), .zero)
+        // Before anything is learned, taps are taken to land a little low.
+        XCTAssertEqual(bias.correction(leftHalf: true).height, 3.5, accuracy: 0.01)
+        XCTAssertEqual(bias.correction(leftHalf: true).width, 0, accuracy: 0.01)
+        XCTAssertEqual(bias.bottomDrop, 3.5, accuracy: 0.01)
+        // A few dozen taps are enough to correct nearly all of a steady miss.
+        for _ in 0..<60 { bias.learn(offset: CGSize(width: 3, height: 8), leftHalf: true, pitch: pitch) }
+        XCTAssertEqual(bias.correction(leftHalf: true).height, 7.25, accuracy: 0.05)
         for _ in 0..<300 { bias.learn(offset: CGSize(width: 3, height: 8), leftHalf: true, pitch: pitch) }
         let fix = bias.correction(leftHalf: true)
-        XCTAssertEqual(fix.width, 3 * 0.75, accuracy: 0.05)
-        XCTAssertEqual(fix.height, 6, accuracy: 0.05)          // 8 × 0.75, right at the limit
-        // The other thumb is untouched.
-        XCTAssertEqual(bias.correction(leftHalf: false), .zero)
-        // Slips (a whole key off) teach nothing.
+        XCTAssertEqual(fix.width, 3, accuracy: 0.15)
+        XCTAssertEqual(fix.height, 8, accuracy: 0.2)
+        // The other thumb and the space bar are untouched.
+        XCTAssertEqual(bias.correction(leftHalf: false).height, 3.5, accuracy: 0.01)
+        XCTAssertEqual(bias.bottomDrop, 3.5, accuracy: 0.01)
+        // Taps that land a whole key off teach nothing: they were meant for the next key.
         var other = TouchBias()
         for _ in 0..<300 { other.learn(offset: CGSize(width: 35, height: 0), leftHalf: false, pitch: pitch) }
-        XCTAssertEqual(other.correction(leftHalf: false), .zero)
-        // The correction never passes its limit however large the miss.
-        for _ in 0..<400 { other.learn(offset: CGSize(width: -25, height: 30), leftHalf: false, pitch: pitch) }
+        for _ in 0..<300 { other.learn(offset: CGSize(width: 0, height: -40), leftHalf: false, pitch: pitch) }
+        XCTAssertEqual(other.right.count, 0)
+        // A large miss is followed step by step, and never corrected past the limit.
+        for step in 1...40 {
+            for _ in 0..<40 {
+                other.learn(offset: CGSize(width: -Double(step), height: Double(step)), leftHalf: false, pitch: pitch)
+            }
+        }
         XCTAssertEqual(other.correction(leftHalf: false).width, -TouchBias.limit.width)
         XCTAssertEqual(other.correction(leftHalf: false).height, TouchBias.limit.height)
-        // And it survives a round trip through storage.
+        // The space bar keeps its own height.
+        for _ in 0..<200 { bias.learnBottom(dy: -6, pitch: pitch) }
+        XCTAssertEqual(bias.bottomDrop, -6, accuracy: 0.6)
+        // It survives a round trip through storage, and reads what older versions stored.
         let data = try! JSONEncoder().encode(bias)
         XCTAssertEqual(try! JSONDecoder().decode(TouchBias.self, from: data), bias)
+        let old = #"{"left":{"count":99,"dx":0.79,"dy":6.32},"right":{"count":99,"dx":-3.26,"dy":3.12}}"#
+        let stored = try! JSONDecoder().decode(TouchBias.self, from: Data(old.utf8))
+        XCTAssertEqual(stored.correction(leftHalf: true).height, 6.0, accuracy: 0.1)
+        XCTAssertEqual(stored.correction(leftHalf: false).width, -2.9, accuracy: 0.1)
     }
 
     func testTypingStatsAddUp() {
@@ -88,6 +105,8 @@ final class TouchTargetsTests: XCTestCase {
         a.noteDelivery(ms: 4, edge: true, viaRecognizer: true)
         a.noteDelivery(ms: 120, edge: true, viaRecognizer: true)
         a.noteDelivery(ms: 3, edge: false, viaRecognizer: false)
+        a.noteTap(cell: TypingStats.cell(row: 2, rightHalf: true), dx: 1, dy: 4)
+        a.noteDeleted(cell: TypingStats.cell(row: 2, rightHalf: true))
         var total = TypingStats()
         total.add(a)
         total.add(a)
@@ -99,6 +118,9 @@ final class TouchTargetsTests: XCTestCase {
         XCTAssertEqual(total.middle.count, 2)
         XCTAssertEqual(total.viaRecognizer, 4)
         XCTAssertEqual(total.viaView, 2)
+        XCTAssertEqual(total.cells[5].count, 2)
+        XCTAssertEqual(total.cells[5].deleted, 2)
+        XCTAssertEqual(total.cells[5].sumDy2, 32)
         let data = try! JSONEncoder().encode(total)
         XCTAssertEqual(try! JSONDecoder().decode(TypingStats.self, from: data), total)
     }

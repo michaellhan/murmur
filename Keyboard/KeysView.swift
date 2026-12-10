@@ -256,18 +256,20 @@ final class KeysView: UIView {
     // MARK: Hit testing
 
     /// Where a touch is aimed: where it landed, less this person's usual miss (see `TouchBias`).
-    /// The two thumbs' corrections blend across the middle key so there's no seam.
-    /// It is learned from letter taps in portrait, so it is used only there: not in landscape,
-    /// and not on the bottom row (a tap on the space bar stays on the space bar).
+    /// The two thumbs' corrections blend across the middle key so there's no seam. It is learned
+    /// from taps in portrait, so it is used only there.
     private func aim(_ raw: CGPoint) -> CGPoint {
+        let c = letterMiss(atX: raw.x)
+        return CGPoint(x: raw.x - c.width, y: raw.y - c.height)
+    }
+
+    /// How far from a letter's middle a tap at this x usually lands.
+    private func letterMiss(atX x: CGFloat) -> CGSize {
         let pitch = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
-        guard pitch > 0, bounds.height > 170, rows.count > 1, caps.count == rows.count,
-              let bottom = caps[rows.count - 1].first(where: { !$0.isHidden })?.frame,
-              raw.y < bottom.minY else { return raw }
+        guard pitch > 0, bounds.height > 170 else { return .zero }
         let l = bias.correction(leftHalf: true), r = bias.correction(leftHalf: false)
-        let w = min(1, max(0, (raw.x - (bounds.midX - pitch)) / (2 * pitch)))
-        return CGPoint(x: raw.x - (l.width * (1 - w) + r.width * w),
-                       y: min(raw.y - (l.height * (1 - w) + r.height * w), bottom.minY - 0.5))
+        let w = min(1, max(0, (x - (bounds.midX - pitch)) / (2 * pitch)))
+        return CGSize(width: l.width * (1 - w) + r.width * w, height: l.height * (1 - w) + r.height * w)
     }
 
     /// The key for a point: the row whose band holds it, then the key whose frame holds it or,
@@ -282,6 +284,12 @@ final class KeysView: UIView {
             if portrait, r + 1 < rows.count {
                 let apple = frames[0].minY + CGFloat(r + 1) * GridMetrics.applePitch - GridMetrics.rowGap / 2
                 boundary = min(max(apple, frames[r].maxY), frames[r + 1].minY)
+            }
+            // The bottom row has its own usual miss (space is hit higher or lower than letters
+            // are), so the edge above it sits halfway between where the two kinds of tap land.
+            if portrait, r == rows.count - 2 {
+                let apart = (bias.bottomDrop - letterMiss(atX: point.x).height) / 2
+                boundary += min(8, max(-8, apart))
             }
             // Between the bottom letters and the space bar, the edge leans towards whichever
             // makes sense in the text: space after a finished word, a letter in the middle of one.
@@ -351,7 +359,8 @@ final class KeysView: UIView {
             stats.noteDelivery(ms: (now - touch.timestamp) * 1000, edge: x < 24 || x > bounds.width - 24,
                                viaRecognizer: viaRecognizer)
         }
-        touchBegan(touches.map { (ObjectIdentifier($0), $0.location(in: self)) })
+        // Fingers that land in the same instant come as a set: take them in the order they landed.
+        touchBegan(touches.sorted { $0.timestamp < $1.timestamp }.map { (ObjectIdentifier($0), $0.location(in: self)) })
     }
 
     func moved(_ touches: Set<UITouch>) {
@@ -428,6 +437,7 @@ final class KeysView: UIView {
                     if last.letter { stats.deletedLetters += 1 } else { stats.deletedSpaces += 1 }
                     if last.leaned { stats.leanedDeleted += 1 }
                     if last.drifted { stats.driftedDeleted += 1 }
+                    stats.noteDeleted(cell: last.cell)
                 }
                 lastTyped = nil
                 events.key(.delete)
@@ -601,7 +611,7 @@ final class KeysView: UIView {
     /// Where the keyboard extension keeps its typing numbers; nil on the app's test page.
     var statsURL: URL?
     private var stats = TypingStats()
-    private var lastTyped: (letter: Bool, leaned: Bool, drifted: Bool)?
+    private var lastTyped: (letter: Bool, leaned: Bool, drifted: Bool, cell: Int)?
     private var unsavedKeys = 0
 
     private func count(_ t: Tracked, _ kind: KeyKind) {
@@ -611,16 +621,27 @@ final class KeysView: UIView {
             stats.letters += 1
             if leaned { stats.leaned += 1 }
             if t.drifted, !t.moved { stats.drifted += 1 }
-            lastTyped = (true, leaned, t.drifted && !t.moved)
+            lastTyped = (true, leaned, t.drifted && !t.moved, noteCell(t))
         case .space:
             stats.spaces += 1
             if abs(t.lastX - t.start.x) > 12 { stats.slidSpaces += 1 }
-            lastTyped = (false, false, false)
+            lastTyped = (false, false, false, noteCell(t))
         default:
             lastTyped = nil
         }
         unsavedKeys += 1
         if unsavedKeys >= 60 { saveStats() }
+    }
+
+    /// Counts a tap by where it was (row, half) with how far from its key's middle it landed.
+    private func noteCell(_ t: Tracked) -> Int {
+        let cell = TypingStats.cell(row: t.row, rightHalf: t.start.x >= bounds.midX)
+        guard !t.moved, t.row < caps.count, t.col < caps[t.row].count else { return cell }
+        let frame = caps[t.row][t.col].frame
+        // (Across the space bar "how far across" means nothing: count height only.)
+        let dx = t.row == rows.count - 1 ? 0 : t.start.x - frame.midX
+        stats.noteTap(cell: cell, dx: dx, dy: t.start.y - frame.midY)
+        return cell
     }
 
     private func saveStats() {
@@ -642,22 +663,34 @@ final class KeysView: UIView {
     // MARK: Learning this person's aim
 
     /// The last plain letter tap, kept until the next key shows it wasn't deleted.
-    private var pendingSample: (offset: CGSize, leftHalf: Bool)?
+    private var pendingSample: (offset: CGSize, leftHalf: Bool, bottom: Bool)?
+    /// The test page sets the aim itself; then nothing is learned or stored.
+    private var aimFrozen = false
     private var unsavedSamples = 0
 
     private func noteAim(_ t: Tracked, _ kind: KeyKind) {
-        guard bounds.height > 170, labels.layer == .letters, case .normal = t.origin, !t.moved,
-              case .char(let s) = kind, s.count == 1, s.first!.isASCII, s.first!.isLetter,
+        guard !aimFrozen, bounds.height > 170, case .normal = t.origin, !t.moved,
               t.row < caps.count, t.col < caps[t.row].count else { return }
         let frame = caps[t.row][t.col].frame
-        pendingSample = (CGSize(width: t.start.x - frame.midX, height: t.start.y - frame.midY),
-                         t.start.x < bounds.midX)
+        let offset = CGSize(width: t.start.x - frame.midX, height: t.start.y - frame.midY)
+        switch kind {
+        case .space:
+            pendingSample = (offset, false, true)
+        case .char(let s) where labels.layer == .letters && s.count == 1 && s.first!.isASCII && s.first!.isLetter:
+            pendingSample = (offset, t.start.x < bounds.midX, false)
+        default:
+            break
+        }
     }
 
     private func learnAim() {
         guard let sample = pendingSample else { return }
         pendingSample = nil
-        bias.learn(offset: sample.offset, leftHalf: sample.leftHalf, pitch: pitch)
+        if sample.bottom {
+            bias.learnBottom(dy: sample.offset.height, pitch: pitch)
+        } else {
+            bias.learn(offset: sample.offset, leftHalf: sample.leftHalf, pitch: pitch)
+        }
         unsavedSamples += 1
         if unsavedSamples >= 40 { saveAim() }
     }
@@ -704,6 +737,17 @@ final class KeysView: UIView {
     }
 
     #if DEBUG
+    /// For the test page: a fixed aim (nil: none at all), so taps land exactly where it says.
+    func debugSetAim(_ fixed: TouchBias?) {
+        var none = TouchBias()
+        none.left = .init(dx: 0, dy: 0, count: 1_000_000)
+        none.right = none.left
+        none.bottom = none.left
+        bias = fixed ?? none
+        aimFrozen = true
+        pendingSample = nil
+    }
+
     /// For the test page: where a key is drawn ("a", "space", "shift", "delete", "123", "return").
     func debugFrame(of name: String) -> CGRect? {
         for (r, row) in rows.enumerated() {

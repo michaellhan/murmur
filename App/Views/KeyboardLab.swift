@@ -236,6 +236,9 @@ private final class LabModel: ObservableObject {
             finish()
             return
         }
+        // No aim correction, so each scripted tap lands exactly where it says (the cases at the
+        // end set one on purpose).
+        keys.debugSetAim(nil)
         func frame(_ k: String) -> CGRect { keys.debugFrame(of: k) ?? .zero }
         func centre(_ k: String) -> CGPoint { CGPoint(x: frame(k).midX, y: frame(k).midY) }
         func down(_ p: CGPoint) -> Finger {
@@ -470,6 +473,32 @@ private final class LabModel: ObservableObject {
         up(finger)
         up(thumb)
         await check("a tap between n and space rolled off a word's last letter is neutral", "hellon")
+
+        // Thumbs that land low (this user's left lands 6 pt under the key's middle): the tap is
+        // matched to the key it was aimed at, not the one it fell on.
+        var low = TouchBias()
+        low.left = .init(dx: 0, dy: 6, count: 1_000_000)
+        low.right = low.left
+        low.bottom = low.left
+        keys.debugSetAim(low)
+        await tap("123")
+        await pause(120)
+        let three = frame("3"), mark = frame("?"), bar = frame("space")
+        await tap(CGPoint(x: three.midX, y: three.midY + 30))
+        await tap(CGPoint(x: three.midX, y: three.midY + 36))
+        await tap(CGPoint(x: mark.midX, y: bar.minY + 1))
+        await tap(CGPoint(x: mark.midX, y: bar.minY + 6))
+        await check("with a low aim, taps just under a key still type it", "3:? ")
+
+        // Space hit dead centre while letters are hit low: the edge between them moves down
+        // only half as far.
+        low.bottom = .init(dx: 0, dy: 0, count: 1_000_000)
+        keys.debugSetAim(low)
+        await tap("123")
+        await pause(120)
+        await tap(CGPoint(x: mark.midX, y: bar.minY + 3))
+        await check("the space bar keeps its own aim", " ")
+        keys.debugSetAim(nil)
 
         finish()
     }

@@ -108,47 +108,83 @@ public enum TouchTargets {
 
 /// Where this person's taps land relative to the middle of the keys they meant, learned as they
 /// type and taken off each new tap before it is matched to a key. Thumbs miss in a steady
-/// direction (usually low, and towards the hand's own side), so each half of the keyboard keeps
-/// its own average.
+/// direction (low, and towards the hand's own side), so each half of the keyboard keeps its own
+/// average, and the space bar its own height. Measured on the phone (2026-12-10): this user's
+/// left thumb lands 6.3 pt low and the right 3.1 pt low and 3.3 pt left, enough to put many
+/// taps in the row below when nothing is taken off.
 public struct TouchBias: Codable, Equatable, Sendable {
     public struct Side: Codable, Equatable, Sendable {
         public var dx: Double = 0
         public var dy: Double = 0
         public var count: Double = 0
         public init() {}
+        public init(dx: Double, dy: Double, count: Double) {
+            self.dx = dx
+            self.dy = dy
+            self.count = count
+        }
     }
     public var left = Side()
     public var right = Side()
+    /// Taps on the space bar: only how high or low they land is used.
+    public var bottom = Side()
 
-    /// Taps needed before the correction starts, and before it is fully trusted.
-    static let warmup: Double = 40, trusted: Double = 160
-    /// Share of the measured miss that is corrected.
-    static let strength: Double = 0.75
+    /// Before anything is learned: thumbs land a little below what they aim at.
+    static let usualDrop: Double = 3.5
+    /// How many taps that starting guess is worth against what has been measured.
+    static let priorWeight: Double = 12
     /// The most a tap is ever moved, across and down (pt).
-    public static let limit = CGSize(width: 5, height: 6)
+    public static let limit = CGSize(width: 6, height: 11)
 
     public init() {}
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        left = try c.decodeIfPresent(Side.self, forKey: .left) ?? Side()
+        right = try c.decodeIfPresent(Side.self, forKey: .right) ?? Side()
+        bottom = try c.decodeIfPresent(Side.self, forKey: .bottom) ?? Side()
+    }
+
+    private static func estimate(_ side: Side) -> CGSize {
+        let total = side.count + priorWeight
+        let dx = side.dx * side.count / total
+        let dy = (side.dy * side.count + usualDrop * priorWeight) / total
+        return CGSize(width: max(-limit.width, min(limit.width, CGFloat(dx))),
+                      height: max(-limit.height, min(limit.height, CGFloat(dy))))
+    }
+
+    /// What to subtract from a tap on that half before matching it to a key: the whole measured
+    /// miss (the starting guess, until there are taps to go on).
+    public func correction(leftHalf: Bool) -> CGSize {
+        Self.estimate(leftHalf ? left : right)
+    }
+
+    /// How far below the middle of the space bar its taps land.
+    public var bottomDrop: CGFloat { Self.estimate(bottom).height }
+
     /// Records a tap that landed `offset` from the middle of the key it typed. `pitch` is the
-    /// distance between key centres; taps further off than a key are slips, not aim.
+    /// distance between key centres. Only taps that, once corrected, sit clearly on their key
+    /// count: one near an edge may have been meant for the neighbour, and learning from those
+    /// would drag the average towards whichever way the keys were already being misread.
     public mutating func learn(offset: CGSize, leftHalf: Bool, pitch: CGSize) {
-        guard abs(offset.width) < pitch.width * 0.75, abs(offset.height) < pitch.height * 0.6 else { return }
-        var side = leftHalf ? left : right
+        let now = correction(leftHalf: leftHalf)
+        guard abs(offset.width - now.width) < pitch.width * 0.45,
+              abs(offset.height - now.height) < pitch.height * 0.42 else { return }
+        if leftHalf { Self.add(offset, to: &left) } else { Self.add(offset, to: &right) }
+    }
+
+    /// Records a tap on the space bar that landed `dy` below its middle.
+    public mutating func learnBottom(dy: CGFloat, pitch: CGSize) {
+        guard abs(dy - bottomDrop) < pitch.height * 0.42 else { return }
+        Self.add(CGSize(width: 0, height: dy), to: &bottom)
+    }
+
+    private static func add(_ offset: CGSize, to side: inout Side) {
         side.count = min(side.count + 1, 400)
         // A plain average at first, then a slow moving one that follows changes of grip.
         let rate = 1 / min(side.count, 150)
         side.dx += (Double(offset.width) - side.dx) * rate
         side.dy += (Double(offset.height) - side.dy) * rate
-        if leftHalf { left = side } else { right = side }
-    }
-
-    /// What to subtract from a tap on that half before matching it to a key.
-    public func correction(leftHalf: Bool) -> CGSize {
-        let side = leftHalf ? left : right
-        guard side.count > Self.warmup else { return .zero }
-        let trust = min(1, (side.count - Self.warmup) / (Self.trusted - Self.warmup)) * Self.strength
-        func clamp(_ v: Double, _ limit: CGFloat) -> CGFloat { max(-limit, min(limit, CGFloat(v * trust))) }
-        return CGSize(width: clamp(side.dx, Self.limit.width), height: clamp(side.dy, Self.limit.height))
     }
 }
 

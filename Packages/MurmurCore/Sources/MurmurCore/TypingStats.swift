@@ -29,6 +29,47 @@ public struct TypingStats: Codable, Equatable, Sendable {
         }
     }
 
+    /// Taps by where they were on the keyboard: how many, how many were deleted straight
+    /// after, and how far below the middle of their key they landed (sum and sum of squares, pt).
+    public struct Cell: Codable, Equatable, Sendable {
+        public var count = 0
+        public var deleted = 0
+        public var sumDy = 0.0
+        public var sumDy2 = 0.0
+        public var sumDx = 0.0
+        public var sumDx2 = 0.0
+
+        public init() {}
+
+        mutating func add(_ other: Cell) {
+            count += other.count
+            deleted += other.deleted
+            sumDy += other.sumDy
+            sumDy2 += other.sumDy2
+            sumDx += other.sumDx
+            sumDx2 += other.sumDx2
+        }
+    }
+    /// Eight cells: the three letter rows then the space bar, each split left half / right half
+    /// (`row * 2 + (rightHalf ? 1 : 0)`).
+    public var cells = [Cell](repeating: Cell(), count: 8)
+
+    public static func cell(row: Int, rightHalf: Bool) -> Int { min(3, max(0, row)) * 2 + (rightHalf ? 1 : 0) }
+
+    public mutating func noteTap(cell: Int, dx: Double, dy: Double) {
+        guard cells.indices.contains(cell) else { return }
+        cells[cell].count += 1
+        cells[cell].sumDx += dx
+        cells[cell].sumDx2 += dx * dx
+        cells[cell].sumDy += dy
+        cells[cell].sumDy2 += dy * dy
+    }
+
+    public mutating func noteDeleted(cell: Int) {
+        guard cells.indices.contains(cell) else { return }
+        cells[cell].deleted += 1
+    }
+
     public var since: Date?
     public var letters = 0
     public var spaces = 0
@@ -79,5 +120,6 @@ public struct TypingStats: Codable, Equatable, Sendable {
         middle.add(other.middle)
         viaRecognizer += other.viaRecognizer
         viaView += other.viaView
+        for i in cells.indices where i < other.cells.count { cells[i].add(other.cells[i]) }
     }
 }
