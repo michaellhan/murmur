@@ -44,5 +44,7 @@ final class StringTarget: ObservableObject, TextTarget {
     var autocapitalizationType: UITextAutocapitalizationType = .sentences
     func insertText(_ s: String) { text += s }
     func deleteBackward() { if !text.isEmpty { text.removeLast() } }
-    func adjustTextPosition(byCharacterOffset offset: Int) {}
+    /// The cursor can't move in a plain string; the test page reads how far it was asked to.
+    var cursorOffset = 0
+    func adjustTextPosition(byCharacterOffset offset: Int) { cursorOffset += offset }
 }

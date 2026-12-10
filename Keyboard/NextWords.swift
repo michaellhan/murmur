@@ -9,6 +9,26 @@ enum NextWords {
     private static var learned: [String: [String: Int]] =
         UserDefaults.standard.dictionary(forKey: storeKey) as? [String: [String: Int]] ?? [:]
 
+    /// How often each word has been typed, over every context.
+    private static var vocabulary: [String: Int] = {
+        var counts: [String: Int] = [:]
+        for (_, words) in learned {
+            for (word, n) in words { counts[word, default: 0] += n }
+        }
+        return counts
+    }()
+
+    /// Words this person has typed at least three times that start with `prefix`, most used
+    /// first: their names, slang and abbreviations, which no dictionary has.
+    static func known(startingWith prefix: String, limit: Int = 3) -> [String] {
+        let p = prefix.lowercased()
+        guard !p.isEmpty else { return [] }
+        return vocabulary
+            .filter { $0.value >= 3 && $0.key.count > p.count && $0.key.hasPrefix(p) }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .prefix(limit).map(\.key)
+    }
+
     /// Context key for the start of a sentence.
     static let start = "^"
 
@@ -38,6 +58,7 @@ enum NextWords {
         let context = prev ?? start
         var counts = learned[context] ?? [:]
         counts[last, default: 0] += 1
+        vocabulary[last, default: 0] += 1
         if counts.count > 24, let rare = counts.min(by: { $0.value < $1.value })?.key, rare != last {
             counts[rare] = nil
         }

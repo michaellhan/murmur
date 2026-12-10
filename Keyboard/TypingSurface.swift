@@ -35,11 +35,14 @@ struct TypingSurface: View {
         if typist.showsEmoji {
             EmojiPanel(typist: typist)
         } else {
-            VStack(spacing: 0) {
+            // The keys sit over the bar's bottom few points: a tap just above the top row
+            // types that row, instead of falling in the gap or picking a suggestion.
+            ZStack(alignment: .top) {
                 TopBar(typist: typist, bar: typist.bar, dictation: dictation)
                     .frame(height: KeyMetrics.barHeight)
                 if typist.candidatesExpanded {
                     CandidateGrid(typist: typist, bar: typist.bar)
+                        .padding(.top, KeyMetrics.barHeight)
                 } else {
                     KeysGrid(rows: KeyLayout.rows(layoutInput),
                              labels: KeyLabels(shift: typist.shift, mode: typist.mode, layer: typist.layer,
@@ -48,12 +51,13 @@ struct TypingSurface: View {
                              events: KeyEvents(key: { typist.key($0) },
                                                moveCursor: { typist.moveCursor($0) },
                                                deleteWord: { typist.deleteWord() },
-                                               letterPrior: { typist.letterPrior() }),
+                                               letterPrior: { typist.letterPrior() },
+                                               spaceBias: { typist.spaceBias() },
+                                               shiftHeld: { typist.shiftHeld($0) }),
                              haptics: dictation.hasFullAccess,
+                             topInset: KeyMetrics.keysTop + KeyMetrics.barOverlap,
                              controller: controller)
-                        .padding(.top, KeyMetrics.keysTop)
-                        .padding(.bottom, KeyMetrics.keysBottom)
-                        .offset(y: KeyMetrics.overhang)
+                        .padding(.top, KeyMetrics.barHeight - KeyMetrics.barOverlap)
                 }
             }
         }
@@ -270,8 +274,8 @@ enum KeyMetrics {
     static let barHeight: CGFloat = 45.7
     // 5.33: the top row starts level with Apple's (measured at 3x).
     static let keysTop: CGFloat = 5.33
-    static let keysBottom: CGFloat = 0
-    static let overhang: CGFloat = 0
+    /// How much of the bar's bottom edge takes taps for the top row of keys.
+    static let barOverlap: CGFloat = 4
     static let total: CGFloat = 252
 }
 

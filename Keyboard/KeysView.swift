@@ -1,6 +1,7 @@
 import MurmurCore
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// What the keys show, beyond their layout.
 struct KeyLabels: Equatable {
@@ -22,6 +23,11 @@ struct KeyEvents {
     /// How likely each letter is to come next (log scale), read on touch-down to size the
     /// letter keys' hit targets.
     var letterPrior: () -> [Character: Float] = { [:] }
+    /// How likely a space is next, from -1 (makes no sense here) to 1 (the word is finished),
+    /// read on touch-down to place the edge between the bottom letters and the space bar.
+    var spaceBias: () -> Float = { 0 }
+    /// A finger is resting on shift (letters typed meanwhile are all capitals), or has left it.
+    var shiftHeld: (Bool) -> Void = { _ in }
 }
 
 /// Geometry of the key grid, measured against the system keyboard.
@@ -48,13 +54,20 @@ enum GridMetrics {
 /// The key grid, in UIKit so typing works like the system keyboard: several fingers at once
 /// (a new touch commits the previous key), taps in the gaps go to the nearest key, a letter can
 /// be corrected by sliding before lifting, holding a letter offers accents, sliding off shift or
-/// 123 onto a key types it, holding delete speeds up to whole words, and dragging the space bar
-/// moves the cursor.
+/// 123 onto a key types it, holding shift types capitals, holding delete speeds up to whole
+/// words, and holding the space bar turns it into a trackpad for the cursor.
 final class KeysView: UIView {
     var events = KeyEvents(key: { _ in }, moveCursor: { _ in }, deleteWord: {})
     var haptics = false
     weak var inputController: UIInputViewController?
+    /// Room above the top row that still belongs to it: taps there type the top row instead of
+    /// falling between the keys and the bar.
+    var topInset: CGFloat = 0 {
+        didSet { if topInset != oldValue { setNeedsLayout() } }
+    }
 
+    private var bias = KeysView.loadAim()
+    private var cursorMode = false
     private var rows: [[KeySpec]] = []
     private var labels = KeyLabels(shift: .off, mode: .english, layer: .letters, returnLabel: "return", micEnabled: true)
     private var caps: [[KeyCap]] = []
@@ -77,9 +90,15 @@ final class KeysView: UIView {
         /// target of a likelier letter can reach past its drawn edge).
         var drawnRow: Int
         var drawnCol: Int
-        var startX: CGFloat
+        /// Where the finger came down, as it landed (before any aim correction).
+        var start: CGPoint
+        /// Space bar: where cursor steering counts from, and the finger's latest x.
+        var anchorX: CGFloat
+        var lastX: CGFloat
         var origin: Origin = .normal
         var cursorSteps = 0
+        /// Space bar: the cursor has actually been moved (so lifting must not type a space).
+        var steered = false
         var dragging = false
         var moved = false
         var holdTimer: Timer?
@@ -96,6 +115,9 @@ final class KeysView: UIView {
         backgroundColor = .clear
         balloon.isHidden = true
         alternates.isHidden = true
+        let forwarder = TouchForwarder(target: nil, action: nil)
+        forwarder.keys = self
+        addGestureRecognizer(forwarder)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -142,6 +164,7 @@ final class KeysView: UIView {
         addSubview(balloon)
         addSubview(alternates)
         balloon.isHidden = true
+        cursorMode = false
         tracked = keepTracking.filter { _, t in
             if case .layer = t.origin { return true }
             return false
@@ -158,7 +181,7 @@ final class KeysView: UIView {
         let width = bounds.width - GridMetrics.edge * 2
         let unit = (width + GridMetrics.gap) / 10   // one letter key plus its gap
         let rowGap = bounds.height > 170 ? GridMetrics.rowGap : GridMetrics.rowGapCompact
-        let rowHeight = (bounds.height - rowGap * CGFloat(rows.count - 1)) / CGFloat(rows.count)
+        let rowHeight = (bounds.height - topInset - rowGap * CGFloat(rows.count - 1)) / CGFloat(rows.count)
 
         for (r, row) in rows.enumerated() {
             let fixed = row.reduce(CGFloat(0)) { sum, spec in
@@ -169,7 +192,7 @@ final class KeysView: UIView {
             let flexUnits = hasFlex ? max(1, 10 - fixed) : 0
             let used = fixed + flexUnits
             var x = GridMetrics.edge + (10 - used) / 2 * unit
-            let y = CGFloat(r) * (rowHeight + rowGap)
+            let y = topInset + CGFloat(r) * (rowHeight + rowGap)
             for (c, spec) in row.enumerated() {
                 let units: CGFloat
                 switch spec.width {
@@ -186,6 +209,17 @@ final class KeysView: UIView {
 
     // MARK: Hit testing
 
+    /// Where a touch is aimed: where it landed, less this person's usual miss (see `TouchBias`).
+    /// The two thumbs' corrections blend across the middle key so there's no seam.
+    private func aim(_ raw: CGPoint) -> CGPoint {
+        let pitch = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
+        guard pitch > 0 else { return raw }
+        let l = bias.correction(leftHalf: true), r = bias.correction(leftHalf: false)
+        let w = min(1, max(0, (raw.x - (bounds.midX - pitch)) / (2 * pitch)))
+        return CGPoint(x: raw.x - (l.width * (1 - w) + r.width * w),
+                       y: raw.y - (l.height * (1 - w) + r.height * w))
+    }
+
     /// The key for a point: the row whose band holds it, then the key whose frame holds it or,
     /// failing that, the nearest key in that row (so taps in gaps and margins still land).
     private func key(at point: CGPoint) -> (row: Int, col: Int)? {
@@ -194,10 +228,19 @@ final class KeysView: UIView {
         let frames = caps.map { $0.first(where: { !$0.isHidden })?.frame ?? .zero }
         let portrait = bounds.height > 170
         for r in 0..<rows.count {
-            var boundary = frames[r].maxY + GridMetrics.rowGap / 2
+            var boundary = frames[r].maxY + (portrait ? GridMetrics.rowGap : GridMetrics.rowGapCompact) / 2
             if portrait, r + 1 < rows.count {
                 let apple = frames[0].minY + CGFloat(r + 1) * GridMetrics.applePitch - GridMetrics.rowGap / 2
                 boundary = min(max(apple, frames[r].maxY), frames[r + 1].minY)
+            }
+            // Between the bottom letters and the space bar, the edge leans towards whichever
+            // makes sense in the text: space after a finished word, a letter in the middle of one.
+            if r == rows.count - 2, labels.layer == .letters,
+               let c = rows[r + 1].firstIndex(where: { $0.kind == .space }) {
+                let space = caps[r + 1][c].frame
+                if point.x > space.minX - GridMetrics.gap / 2, point.x < space.maxX + GridMetrics.gap / 2 {
+                    boundary -= TouchTargets.spaceEdgeShift(bias: events.spaceBias()) * (portrait ? 1 : 0.5)
+                }
             }
             if point.y < boundary { row = r; break }
         }
@@ -208,6 +251,17 @@ final class KeysView: UIView {
             if best == nil || d < best!.distance { best = (c, d) }
         }
         return best.map { (row, $0.col) }
+    }
+
+    /// Distance from one letter key's centre to the next, across and down.
+    private var pitch: CGSize {
+        let width = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
+        var height: CGFloat = 54
+        if rows.count > 1, caps.count > 1, let top = caps[0].first(where: { !$0.isHidden }),
+           let next = caps[1].first(where: { !$0.isHidden }) {
+            height = next.frame.minY - top.frame.minY
+        }
+        return CGSize(width: width, height: height)
     }
 
     /// The key a new touch means: the drawn key, unless it is a letter near the edge of a
@@ -226,14 +280,7 @@ final class KeysView: UIView {
                 places.append((r, c))
             }
         }
-        let width = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
-        var height: CGFloat = 54
-        if rows.count > 1, let top = caps[0].first(where: { !$0.isHidden }),
-           let next = caps[1].first(where: { !$0.isHidden }) {
-            height = next.frame.minY - top.frame.minY
-        }
-        guard let i = TouchTargets.choose(point, keys: keys, prior: prior,
-                                          pitch: CGSize(width: width, height: height)) else { return drawn }
+        guard let i = TouchTargets.choose(point, keys: keys, prior: prior, pitch: pitch) else { return drawn }
         return places[i]
     }
 
@@ -242,30 +289,74 @@ final class KeysView: UIView {
         return rows[t.row][t.col]
     }
 
-    // MARK: Touches
+    // MARK: Touches (from `TouchForwarder`)
+
+    // Each finger is known by an id (its UITouch, or a stand-in from the test page) and a point
+    // in this view.
+
+    func began(_ touches: Set<UITouch>) {
+        touchBegan(touches.map { (ObjectIdentifier($0), $0.location(in: self)) })
+    }
+
+    func moved(_ touches: Set<UITouch>) {
+        for touch in touches { touchMoved(ObjectIdentifier(touch), at: touch.location(in: self)) }
+    }
+
+    func ended(_ touches: Set<UITouch>) {
+        for touch in touches { touchEnded(ObjectIdentifier(touch)) }
+    }
+
+    func cancelled(_ touches: Set<UITouch>) {
+        for touch in touches { touchCancelled(ObjectIdentifier(touch)) }
+    }
+
+    // If the forwarder is ever not told about touches, the view's own touch methods take over.
+    fileprivate var forwarderDelivers = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            guard let drawn = key(at: touch.location(in: self)) else { continue }
-            let (r, c) = letterKey(at: touch.location(in: self), near: drawn)
+        if !forwarderDelivers { began(touches) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !forwarderDelivers { moved(touches) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !forwarderDelivers { ended(touches) }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !forwarderDelivers { cancelled(touches) }
+    }
+
+    func touchBegan(_ touches: [(id: ObjectIdentifier, point: CGPoint)]) {
+        for (id, raw) in touches {
+            let point = aim(raw)
+            guard let drawn = key(at: point) else { continue }
+            let (r, c) = letterKey(at: point, near: drawn)
             let spec = rows[r][c]
             if spec.kind == .globe { continue }
             // Rolling over: a new finger commits whatever another finger is on.
             for (id, t) in tracked {
                 guard let s = self.spec(t), s.kind != .delete, !t.showingAlternates else { continue }
                 if case .layer = t.origin, s.kind == spec.kind { continue }
+                // Shift held down stays a modifier; a finger steering the cursor keeps steering.
+                if case .shift = t.origin, s.kind == .shift { continue }
+                if s.kind == .space, t.dragging { continue }
                 commit(t)
                 tracked[id] = nil
             }
             UIDevice.current.playInputClick()
             if haptics { feedback.impactOccurred(intensity: 0.7) }
-            let x = touch.location(in: self).x
-            var t = Tracked(row: r, col: c, drawnRow: drawn.row, drawnCol: drawn.col, startX: x)
+            var t = Tracked(row: r, col: c, drawnRow: drawn.row, drawnCol: drawn.col, start: raw, anchorX: raw.x, lastX: raw.x)
             switch spec.kind {
             case .shift:
                 events.key(.shift)
+                events.shiftHeld(true)
                 t.origin = .shift
             case .delete:
+                // The letter before a delete was probably a miss: don't learn aim from it.
+                pendingSample = nil
                 events.key(.delete)
                 startDeleteRepeat()
             case .layer(let target) where target != .letters || labels.layer != .letters:
@@ -273,54 +364,62 @@ final class KeysView: UIView {
                 events.key(.layer(target))
                 t.origin = .layer(back: back)
                 // The layout changed under the finger; it now rests on the key in the same place.
-                if let (nr, nc) = key(at: touch.location(in: self)) {
+                if let (nr, nc) = key(at: point) {
                     t.row = nr; t.col = nc; t.drawnRow = nr; t.drawnCol = nc
                 }
             case .char:
-                scheduleAlternates(for: ObjectIdentifier(touch))
+                t.holdTimer = alternatesTimer(for: id)
+            case .space:
+                // Held still, the space bar becomes a trackpad for the cursor, as Apple's does.
+                t.holdTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+                    self?.startCursor(for: id)
+                }
             default:
                 break
             }
-            tracked[ObjectIdentifier(touch)] = t
+            tracked[id] = t
             setPressed(t.row, t.col, true)
-            if case .char = spec.kind, let id = Optional(ObjectIdentifier(touch)) {
-                tracked[id]?.holdTimer = pendingHoldTimer
-                pendingHoldTimer = nil
-            }
         }
         feedback.prepare()
     }
 
-    private var pendingHoldTimer: Timer?
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let id = ObjectIdentifier(touch)
-            guard var t = tracked[id], let current = spec(t) else { continue }
-            let point = touch.location(in: self)
+    func touchMoved(_ id: ObjectIdentifier, at raw: CGPoint) {
+        do {
+            guard var t = tracked[id], let current = spec(t) else { return }
             if t.showingAlternates {
-                alternates.select(at: convert(point, to: alternates))
-                continue
+                alternates.select(at: convert(raw, to: alternates))
+                return
             }
             switch current.kind {
             case .space:
-                let dx = point.x - t.startX
-                if !t.dragging, abs(dx) > 12 { t.dragging = true }
-                if t.dragging {
-                    let steps = Int(dx / 8)
+                t.lastX = raw.x
+                if !t.dragging, abs(raw.x - t.start.x) > 40 {
+                    // A long, deliberate drag along the bar also starts moving the cursor. A
+                    // thumb that merely slides as it taps does not: that tap is still a space.
+                    t.holdTimer?.invalidate()
+                    t.dragging = true
+                    t.anchorX = raw.x
+                    setCursorMode(true)
+                } else if t.dragging {
+                    let steps = Int((raw.x - t.anchorX) / 8)
                     if steps != t.cursorSteps {
                         events.moveCursor(steps - t.cursorSteps)
                         t.cursorSteps = steps
+                        t.steered = true
                     }
                 }
                 tracked[id] = t
             case .delete:
                 break
             default:
-                // Slide onto another key: for letters (fixing a miss), and from shift or a layer key.
-                // A slide counts once the finger reaches another drawn key.
-                guard let (r, c) = key(at: point), (r, c) != (t.drawnRow, t.drawnCol),
-                      (r, c) != (t.row, t.col) else { continue }
+                // Slide onto another key: for letters (fixing a miss), and from shift or a layer
+                // key. It counts once the finger has clearly travelled, not when it rolls a few
+                // points across an edge during a tap.
+                guard let (r, c) = key(at: aim(raw)), (r, c) != (t.drawnRow, t.drawnCol),
+                      (r, c) != (t.row, t.col) else { return }
+                if !t.moved, hypot(raw.x - t.start.x, raw.y - t.start.y) < TouchTargets.slideThreshold(pitch: pitch.width) {
+                    return
+                }
                 let next = rows[r][c]
                 let canSlide: Bool
                 switch t.origin {
@@ -329,7 +428,9 @@ final class KeysView: UIView {
                 case .shift, .layer:
                     if case .char = next.kind { canSlide = true } else { canSlide = false }
                 }
-                guard canSlide else { continue }
+                guard canSlide else { return }
+                // Sliding off shift types one capital; shift is no longer held as a modifier.
+                if case .shift = t.origin, current.kind == .shift { events.shiftHeld(false) }
                 t.holdTimer?.invalidate()
                 setPressed(t.row, t.col, false)
                 t.row = r
@@ -337,33 +438,32 @@ final class KeysView: UIView {
                 t.drawnRow = r
                 t.drawnCol = c
                 t.moved = true
+                t.holdTimer = alternatesTimer(for: id)
                 tracked[id] = t
                 setPressed(r, c, true)
-                scheduleAlternates(for: id)
-                tracked[id]?.holdTimer = pendingHoldTimer
-                pendingHoldTimer = nil
             }
         }
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let id = ObjectIdentifier(touch)
-            guard let t = tracked[id] else { continue }
-            tracked[id] = nil
-            commit(t)
-        }
+    func touchEnded(_ id: ObjectIdentifier) {
+        guard let t = tracked[id] else { return }
+        tracked[id] = nil
+        commit(t)
     }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
-            let id = ObjectIdentifier(touch)
-            guard let t = tracked[id] else { continue }
+    func touchCancelled(_ id: ObjectIdentifier) {
+        do {
+            guard let t = tracked[id] else { return }
             tracked[id] = nil
             t.holdTimer?.invalidate()
             setPressed(t.row, t.col, false)
             alternates.isHidden = true
-            if spec(t)?.kind == .delete { stopDeleteRepeat() }
+            switch spec(t)?.kind {
+            case .delete: stopDeleteRepeat()
+            case .shift: events.shiftHeld(false)
+            case .space: if t.dragging { setCursorMode(false) }
+            default: break
+            }
         }
     }
 
@@ -380,7 +480,14 @@ final class KeysView: UIView {
         case (.delete, _):
             stopDeleteRepeat()
         case (.space, _) where t.dragging:
-            break
+            setCursorMode(false)
+            // A slow press that never moved the cursor was still meant as a space.
+            if !t.steered {
+                learnAim()
+                events.key(.space)
+            }
+        case (.shift, .shift):
+            events.shiftHeld(false)
         case (.shift, _), (.layer, .layer):
             // Already acted on touch-down.
             break
@@ -388,19 +495,100 @@ final class KeysView: UIView {
             events.key(kind)
             events.key(.layer(back))
         default:
-            if case .layer = kind {
-                // ABC on a symbol layer acts on lift (it wasn't handled on touch-down).
-                events.key(kind)
-            } else {
-                events.key(kind)
-            }
+            // (ABC on a symbol layer lands here too: it acts on lift, not touch-down.)
+            learnAim()
+            noteAim(t, kind)
+            events.key(kind)
         }
     }
 
+    // MARK: Learning this person's aim
+
+    /// The last plain letter tap, kept until the next key shows it wasn't deleted.
+    private var pendingSample: (offset: CGSize, leftHalf: Bool)?
+    private var unsavedSamples = 0
+
+    private func noteAim(_ t: Tracked, _ kind: KeyKind) {
+        guard labels.layer == .letters, case .normal = t.origin, !t.moved,
+              case .char(let s) = kind, s.count == 1, s.first!.isASCII, s.first!.isLetter,
+              t.row < caps.count, t.col < caps[t.row].count else { return }
+        let frame = caps[t.row][t.col].frame
+        pendingSample = (CGSize(width: t.start.x - frame.midX, height: t.start.y - frame.midY),
+                         t.start.x < bounds.midX)
+    }
+
+    private func learnAim() {
+        guard let sample = pendingSample else { return }
+        pendingSample = nil
+        bias.learn(offset: sample.offset, leftHalf: sample.leftHalf, pitch: pitch)
+        unsavedSamples += 1
+        if unsavedSamples >= 40 { saveAim() }
+    }
+
+    private func saveAim() {
+        guard unsavedSamples > 0 else { return }
+        unsavedSamples = 0
+        if let data = try? JSONEncoder().encode(bias) { UserDefaults.standard.set(data, forKey: Self.biasKey) }
+    }
+
+    private static let biasKey = "touchBias"
+    private static func loadAim() -> TouchBias {
+        guard let data = UserDefaults.standard.data(forKey: biasKey),
+              let bias = try? JSONDecoder().decode(TouchBias.self, from: data) else { return TouchBias() }
+        return bias
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { saveAim() }
+    }
+
+    // MARK: Space bar as a trackpad
+
+    private func startCursor(for id: ObjectIdentifier) {
+        guard var t = tracked[id], spec(t)?.kind == .space, !t.dragging else { return }
+        t.dragging = true
+        t.anchorX = t.lastX
+        tracked[id] = t
+        setCursorMode(true)
+        if haptics { feedback.impactOccurred(intensity: 0.6) }
+    }
+
+    /// While the cursor is being steered the keys go blank, as on the system keyboard.
+    private func setCursorMode(_ on: Bool) {
+        guard on != cursorMode else { return }
+        cursorMode = on
+        UIView.animate(withDuration: 0.12) {
+            self.caps.flatMap { $0 }.forEach { $0.blank = on }
+        }
+    }
+
+    #if DEBUG
+    /// For the test page: where a key is drawn ("a", "space", "shift", "delete", "123", "return").
+    func debugFrame(of name: String) -> CGRect? {
+        for (r, row) in rows.enumerated() {
+            for (c, spec) in row.enumerated() {
+                let match: Bool
+                switch spec.kind {
+                case .char(let s): match = s == name
+                case .space: match = name == "space"
+                case .shift: match = name == "shift"
+                case .delete: match = name == "delete"
+                case .ret: match = name == "return"
+                case .layer: match = name == "123"
+                default: match = false
+                }
+                if match { return caps[r][c].frame }
+            }
+        }
+        return nil
+    }
+    #endif
+
     // MARK: Long press for accents
 
-    private func scheduleAlternates(for id: ObjectIdentifier) {
-        pendingHoldTimer = Timer.scheduledTimer(withTimeInterval: 0.42, repeats: false) { [weak self] _ in
+    private func alternatesTimer(for id: ObjectIdentifier) -> Timer {
+        Timer.scheduledTimer(withTimeInterval: 0.42, repeats: false) { [weak self] _ in
             self?.showAlternates(for: id)
         }
     }
@@ -505,6 +693,13 @@ final class KeyCap: UIView {
     private(set) var displayText: String?
 
     var pressed = false { didSet { applyColors() } }
+    /// Hides the label while the space bar is steering the cursor.
+    var blank = false {
+        didSet {
+            label.alpha = blank ? 0 : 1
+            icon.alpha = blank ? 0 : 1
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -809,12 +1004,38 @@ private final class AlternatesPopup: UIView {
     }
 }
 
+/// Hands the key grid every touch the moment it lands. A view's own touch methods get touches
+/// near the screen's edges late (the system holds them back while it decides whether an edge
+/// swipe is starting), which made q, a, p, shift, delete and 123 lag; gesture recognizers are
+/// told at once. It never recognizes anything itself, so it can't block or be blocked.
+final class TouchForwarder: UIGestureRecognizer {
+    weak var keys: KeysView?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        keys?.forwarderDelivers = true
+        keys?.began(touches)
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { keys?.moved(touches) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { keys?.ended(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { keys?.cancelled(touches) }
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
 /// SwiftUI wrapper.
 struct KeysGrid: UIViewRepresentable {
     let rows: [[KeySpec]]
     let labels: KeyLabels
     let events: KeyEvents
     var haptics = false
+    var topInset: CGFloat = 0
     weak var controller: UIInputViewController?
 
     func makeUIView(context: Context) -> KeysView {
@@ -826,6 +1047,7 @@ struct KeysGrid: UIViewRepresentable {
     func updateUIView(_ view: KeysView, context: Context) {
         view.events = events
         view.haptics = haptics
+        view.topInset = topInset
         view.inputController = controller
         view.update(rows: rows, labels: labels)
     }

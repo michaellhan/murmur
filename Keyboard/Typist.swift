@@ -57,8 +57,15 @@ final class Typist: ObservableObject {
     private let checker = UITextChecker()
     private var lexicon: [String: String] = [:]
     private var lastShiftTap = Date.distantPast
+    /// Shift was turned on by its key (not by auto-capitalization): only typing a letter or
+    /// tapping it again turns it off, never a refresh of the text around the cursor.
+    private var shiftManual = false
+    /// A finger is resting on shift: every letter typed meanwhile is a capital.
+    private var shiftIsHeld = false
+    private var typedWhileShiftHeld = false
     /// The previous key was a space we typed (for double-space → ". ").
     private var lastWasSpace = false
+    private var lastSpaceAt = Date.distantPast
     /// The last autocorrection, so an immediate delete can undo it.
     private var lastCorrection: (original: String, replaced: String)?
 
@@ -137,6 +144,7 @@ final class Typist: ObservableObject {
         case .layer(let target):
             layer = target
             lastWasSpace = false
+            refreshContext()
         case .mode: toggleMode()
         case .space: space()
         case .ret: returnKey()
@@ -228,7 +236,14 @@ final class Typist: ObservableObject {
         if !letter, ".,?!;:".contains(s), mode == .english { autocorrectCurrentWord() }
         lastCorrection = nil
         proxy?.insertText(text)
-        if shift == .on { shift = .off }
+        if shift == .on {
+            if shiftIsHeld {
+                typedWhileShiftHeld = true
+            } else {
+                shift = .off
+                shiftManual = false
+            }
+        }
         if layer != .letters, s == "'" { layer = .letters }
         refreshContext()
     }
@@ -244,6 +259,23 @@ final class Typist: ObservableObject {
             shift = .off
         }
         lastShiftTap = now
+        shiftManual = shift == .on
+    }
+
+    /// A finger came down on shift, or left it. Held, shift is a modifier: it stays on for
+    /// every letter typed, then goes off on release. Tapped alone, it stays on for one letter.
+    func shiftHeld(_ held: Bool) {
+        if held {
+            shiftIsHeld = true
+            typedWhileShiftHeld = false
+            return
+        }
+        guard shiftIsHeld else { return }
+        shiftIsHeld = false
+        if typedWhileShiftHeld, shift == .on {
+            shift = .off
+            shiftManual = false
+        }
     }
 
     private func delete() {
@@ -293,6 +325,7 @@ final class Typist: ObservableObject {
             }
             proxy.insertText(" ")
             lastWasSpace = true
+            lastSpaceAt = Date()
         }
         if layer != .letters { layer = .letters }
         refreshContext()
@@ -456,6 +489,7 @@ final class Typist: ObservableObject {
     /// The spell checker is the slowest thing a keystroke triggers, so it runs after the
     /// character has gone to the app and the key has redrawn, once per burst of changes.
     private func refreshContext() {
+        priorFresh = false
         refreshAutoShift()
         guard !suggestionsScheduled else { return }
         suggestionsScheduled = true
@@ -478,7 +512,7 @@ final class Typist: ObservableObject {
     static var autoCorrect: Bool { UserDefaults.standard.bool(forKey: "autoCorrect") }
 
     private func refreshAutoShift() {
-        guard shift != .locked, layer == .letters else { return }
+        guard shift != .locked, layer == .letters, !shiftManual, !shiftIsHeld else { return }
         guard mode == .english, let proxy else {
             if shift == .on, mode == .pinyin { shift = .off }
             return
@@ -537,8 +571,13 @@ final class Typist: ObservableObject {
     /// The last English word the letter likelihoods were worked out for, and them.
     private var priorWord: String?
     private var englishPrior: [Character: Float] = [:]
+    private var englishSpaceBias: Float = 0
+    /// False from each change to the text until the likelihoods are worked out again (a moment
+    /// after the key): a finger that lands in between gets no preference rather than a stale one.
+    private var priorFresh = false
     /// Completions looked up while making suggestions, reused for the touch targets.
     private var lastCompletions: (word: String, list: [String])?
+    private var lastSpelling: (word: String, misspelled: Bool)?
 
     /// How likely each letter is to come next, for the keys' hit testing (log scale, relative
     /// to an even spread; empty when unknown). Read on touch-down, so it must be quick.
@@ -547,32 +586,53 @@ final class Typist: ObservableObject {
         if mode == .pinyin {
             return Self.dictionary?.nextLetterPrior(after: composer.pending) ?? [:]
         }
-        let word = currentWord()
-        if word == priorWord { return englishPrior }
-        // Not worked out yet (suggestions come a moment after each key): no preference.
-        return word.isEmpty ? TouchTargets.english(prefix: "", completions: []) : [:]
+        return priorFresh ? englishPrior : [:]
+    }
+
+    /// How likely a space is next, -1 to 1 (see `TouchTargets.spaceBias`). Read on touch-down.
+    func spaceBias() -> Float {
+        guard layer == .letters else { return 0 }
+        if mode == .pinyin { return composer.isComposing ? 0 : -0.5 }
+        // A second tap right after a space is the double-space full stop: leave it where it lands.
+        if lastWasSpace, Date().timeIntervalSince(lastSpaceAt) < 0.7 { return 0 }
+        return priorFresh ? englishSpaceBias : 0
     }
 
     private func updateEnglishPrior() {
         guard mode == .english, layer == .letters else { return }
         let word = currentWord()
+        defer { priorFresh = true }
         guard word != priorWord else { return }
+        priorWord = word
         guard word.allSatisfy({ $0.isASCII && $0.isLetter }) else {
-            priorWord = word
             englishPrior = [:]
+            englishSpaceBias = 0
             return
         }
-        let list: [String]
-        if word.isEmpty {
-            list = []
-        } else if let last = lastCompletions, last.word == word {
-            list = last.list
-        } else {
-            list = checker.completions(forPartialWordRange: NSRange(location: 0, length: (word as NSString).length),
-                                       in: word, language: language) ?? []
-        }
-        priorWord = word
+        let list = word.isEmpty ? [] : completions(for: word)
         englishPrior = TouchTargets.english(prefix: word, completions: list)
+        let lower = word.lowercased()
+        englishSpaceBias = TouchTargets.spaceBias(
+            word: word, isWord: !word.isEmpty && !isMisspelled(word),
+            canContinue: list.contains { $0.count > word.count && $0.lowercased().hasPrefix(lower) })
+    }
+
+    /// Words that start with `word`, likeliest first: ones this person types, then the dictionary's.
+    private func completions(for word: String) -> [String] {
+        if let last = lastCompletions, last.word == word { return last.list }
+        let list = NextWords.known(startingWith: word)
+            + (checker.completions(forPartialWordRange: NSRange(location: 0, length: (word as NSString).length),
+                                   in: word, language: language) ?? [])
+        lastCompletions = (word, list)
+        return list
+    }
+
+    private func isMisspelled(_ word: String) -> Bool {
+        if let last = lastSpelling, last.word == word { return last.misspelled }
+        let range = NSRange(location: 0, length: (word as NSString).length)
+        let miss = checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false, language: language)
+        lastSpelling = (word, miss.location != NSNotFound)
+        return miss.location != NSNotFound
     }
     #if DEBUG
     /// Time spent computing suggestions, for the keyboard lab's timing bench.
@@ -610,10 +670,7 @@ final class Typist: ObservableObject {
             }
         } else {
             var seen = Set([word.lowercased()])
-            let completions = checker.completions(forPartialWordRange: NSRange(location: 0, length: (word as NSString).length),
-                                                  in: word, language: language) ?? []
-            lastCompletions = (word, completions)
-            let matched = completions.map { matchCase($0, to: word) }
+            let matched = completions(for: word).map { matchCase($0, to: word) }
             out.append(Suggestion(text: word, kind: .literal))
             for c in matched where seen.insert(c.lowercased()).inserted {
                 out.append(Suggestion(text: c, kind: .completion))
@@ -659,9 +716,7 @@ final class Typist: ObservableObject {
         guard word.count >= 2 else { return nil }
         // Leave acronyms and mixed case alone.
         if word.dropFirst().contains(where: { $0.isUppercase }) { return nil }
-        let range = NSRange(location: 0, length: (word as NSString).length)
-        let miss = checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false, language: language)
-        guard miss.location != NSNotFound else { return nil }
+        guard isMisspelled(word) else { return nil }
         list = guesses(for: word)
         guard let best = list?.first else { return nil }
         let plain = best.lowercased().replacingOccurrences(of: "'", with: "")

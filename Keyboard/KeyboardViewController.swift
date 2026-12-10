@@ -47,6 +47,29 @@ final class KeyboardViewController: UIInputViewController {
         model.appear()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        deliverEdgeTouchesAtOnce()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        deliverEdgeTouchesAtOnce()
+    }
+
+    /// The system's edge-swipe recognizers (on the keyboard's window and the views above ours)
+    /// hold back touches near the screen's edges until they've ruled a swipe out, so buttons
+    /// there respond late. Tell them not to: a keyboard needs every touch the moment it lands.
+    private func deliverEdgeTouchesAtOnce() {
+        var above: UIView? = view
+        while let current = above {
+            if current !== view {
+                current.gestureRecognizers?.forEach { $0.delaysTouchesBegan = false }
+            }
+            above = current.superview
+        }
+    }
+
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         model.refreshGlobe()

@@ -13,6 +13,9 @@ import UIKit
 /// `-kbBench YES` times typing (English, then pinyin) through the real key handling: for each
 /// key, how long the main thread stays busy, redraw included. Results go on screen and to
 /// Documents/kbbench.txt (`devicectl device copy from --domain-type appDataContainer`).
+/// `-kbTouch YES` plays fingers on the real key grid (taps, drifting taps, slides, rollover,
+/// held shift, the space bar as a trackpad) and checks what gets typed; results go on screen
+/// and to Documents/kbtouch.txt.
 struct KeyboardLab: View {
     let variant: String
     @StateObject private var lab = LabModel()
@@ -57,6 +60,10 @@ struct KeyboardLab: View {
                 await lab.bench()
                 return
             }
+            if variant == "kb", UserDefaults.standard.bool(forKey: "kbTouch") {
+                await lab.touchTest()
+                return
+            }
             guard variant == "kb", let script = UserDefaults.standard.string(forKey: "kbType") else { return }
             lab.typist.appear()
             try? await Task.sleep(for: .milliseconds(1200))   // let the pinyin dictionary load
@@ -66,7 +73,8 @@ struct KeyboardLab: View {
             }
         }
         .onAppear {
-            if UserDefaults.standard.string(forKey: "kbType") == nil, !UserDefaults.standard.bool(forKey: "kbBench") {
+            if UserDefaults.standard.string(forKey: "kbType") == nil, !UserDefaults.standard.bool(forKey: "kbBench"),
+               !UserDefaults.standard.bool(forKey: "kbTouch") {
                 lab.typist.appear()
             }
         }
@@ -175,6 +183,184 @@ private final class LabModel: ObservableObject {
             }
             CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         }
+    }
+
+    // MARK: Touch test
+
+    private final class Finger {}
+
+    private static func findKeys() -> KeysView? {
+        func search(_ view: UIView) -> KeysView? {
+            if let keys = view as? KeysView { return keys }
+            for sub in view.subviews {
+                if let found = search(sub) { return found }
+            }
+            return nil
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windows = (scene as? UIWindowScene)?.windows else { continue }
+            for window in windows {
+                if let found = search(window) { return found }
+            }
+        }
+        return nil
+    }
+
+    /// Plays fingers on the key grid through the same code real touches reach, and checks the
+    /// text each case leaves behind.
+    func touchTest() async {
+        typist.appear()
+        func pause(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+        await pause(700)
+        if typist.mode == .pinyin { play("~") }
+        await pause(300)
+        var lines: [String] = []
+        func finish() {
+            let text = lines.joined(separator: "\n")
+            report = text
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("kbtouch.txt")
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        guard let keys = Self.findKeys() else {
+            lines.append("FAIL no key grid on screen")
+            finish()
+            return
+        }
+        func frame(_ k: String) -> CGRect { keys.debugFrame(of: k) ?? .zero }
+        func centre(_ k: String) -> CGPoint { CGPoint(x: frame(k).midX, y: frame(k).midY) }
+        func down(_ p: CGPoint) -> Finger {
+            let f = Finger()
+            keys.touchBegan([(ObjectIdentifier(f), p)])
+            return f
+        }
+        func move(_ f: Finger, _ p: CGPoint) { keys.touchMoved(ObjectIdentifier(f), at: p) }
+        func up(_ f: Finger) { keys.touchEnded(ObjectIdentifier(f)) }
+        func tap(_ p: CGPoint) async {
+            let f = down(p)
+            await pause(30)
+            up(f)
+            await pause(60)
+        }
+        func tap(_ k: String) async { await tap(centre(k)) }
+        func check(_ name: String, _ want: String, cursor: Int? = nil) async {
+            await pause(60)
+            var ok = target.text == want
+            var note = "got \"\(target.text)\" want \"\(want)\""
+            if let cursor {
+                ok = ok && target.cursorOffset == cursor
+                note += ", cursor moved \(target.cursorOffset) want \(cursor)"
+            }
+            lines.append("\(ok ? "PASS" : "FAIL") \(name): \(note)")
+            target.text = ""
+            target.cursorOffset = 0
+            typist.textDidChange()
+            await pause(80)
+        }
+
+        await tap("h"); await tap("i")
+        await check("plain taps", "hi")
+
+        let q = frame("q")
+        await tap(CGPoint(x: q.midX, y: q.minY - 3))
+        await tap(CGPoint(x: q.midX, y: q.minY - 8))
+        await check("taps just above the top row", "qq")
+
+        let g = frame("g"), h = frame("h")
+        var f = down(CGPoint(x: g.maxX - 6, y: g.midY))
+        await pause(20)
+        move(f, CGPoint(x: g.maxX + 4, y: g.midY))
+        await pause(20)
+        up(f)
+        await check("a tap that drifts over the edge keeps its key", "g")
+
+        f = down(CGPoint(x: g.midX, y: g.midY))
+        await pause(20)
+        move(f, CGPoint(x: (g.midX + h.midX) / 2, y: g.midY))
+        move(f, CGPoint(x: h.midX, y: h.midY))
+        await pause(20)
+        up(f)
+        await check("a slide to the next key types it", "h")
+
+        let space = frame("space")
+        await tap("a")
+        f = down(CGPoint(x: space.midX, y: space.midY))
+        await pause(20)
+        move(f, CGPoint(x: space.midX + 20, y: space.midY + 3))
+        await pause(20)
+        up(f)
+        await check("a space tap that slides is still a space", "a ")
+
+        f = down(CGPoint(x: space.midX - 40, y: space.midY))
+        await pause(20)
+        move(f, CGPoint(x: space.midX - 10, y: space.midY))
+        move(f, CGPoint(x: space.midX + 20, y: space.midY))
+        move(f, CGPoint(x: space.midX + 44, y: space.midY))
+        await pause(20)
+        up(f)
+        await check("a long drag on space moves the cursor", "", cursor: 3)
+
+        f = down(CGPoint(x: space.midX, y: space.midY))
+        await pause(520)
+        move(f, CGPoint(x: space.midX - 24, y: space.midY))
+        await pause(20)
+        up(f)
+        await check("holding space, then moving, moves the cursor", "", cursor: -3)
+
+        await tap("a")
+        f = down(CGPoint(x: space.midX, y: space.midY))
+        await pause(520)
+        up(f)
+        await check("a slow press on space is still a space", "a ")
+
+        let fa = down(centre("a"))
+        await pause(20)
+        let fs = down(centre("s"))
+        await pause(20)
+        up(fa)
+        await pause(20)
+        up(fs)
+        await check("rolling two fingers keeps the order", "as")
+
+        f = down(centre("shift"))
+        await pause(40)
+        await tap("a"); await tap("b")
+        up(f)
+        await pause(60)
+        await tap("c")
+        await check("holding shift types capitals", "ABc")
+
+        await tap("shift"); await tap("a"); await tap("b")
+        await check("tapping shift capitalizes one letter", "Ab")
+
+        let n = frame("n")
+        let between = CGPoint(x: n.midX, y: (n.maxY + space.minY) / 2 + 2)
+        for k in ["h", "e", "l", "l", "o"] { await tap(k) }
+        await pause(80)
+        await tap(between)
+        await check("after a finished word, a tap between n and space is a space", "hello ")
+        for k in ["h", "e", "l"] { await tap(k) }
+        await pause(80)
+        await tap(between)
+        await check("in the middle of a word, the same tap is a letter", "heln")
+
+        await tap("a"); await tap("b"); await tap("delete")
+        await check("delete", "a")
+
+        await tap("o"); await tap("k"); await tap("space"); await tap("space")
+        await check("double space", "ok. ")
+
+        f = down(centre("123"))
+        await pause(120)
+        let five = centre("5")
+        move(f, five)
+        await pause(20)
+        up(f)
+        await pause(120)
+        await tap("a")
+        await check("sliding from 123 to a number types it and comes back", "5a")
+
+        finish()
     }
 
     func bench() async {

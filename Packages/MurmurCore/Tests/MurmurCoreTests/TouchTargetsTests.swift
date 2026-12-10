@@ -26,6 +26,61 @@ final class TouchTargetsTests: XCTestCase {
         XCTAssertEqual(TouchTargets.choose(inside, keys: keys, prior: ["u": 2, "q": -2], pitch: pitch), 1)
     }
 
+    func testInsideAKeyNeverGoesToAnotherRow() {
+        // j over n, a row apart; a tap just inside j's bottom edge stays j whatever the prior.
+        let rows: [(letter: Character, frame: CGRect)] = [
+            ("j", CGRect(x: 0, y: 0, width: 33.5, height: 42)),
+            ("n", CGRect(x: 0, y: 54, width: 33.5, height: 42)),
+        ]
+        let prior: [Character: Float] = ["j": -5, "n": 5]
+        XCTAssertEqual(TouchTargets.choose(CGPoint(x: 16.75, y: 40.5), keys: rows, prior: prior, pitch: pitch), 0)
+        // In the gap between them the likelier letter wins.
+        XCTAssertEqual(TouchTargets.choose(CGPoint(x: 16.75, y: 45), keys: rows, prior: prior, pitch: pitch), 1)
+        XCTAssertEqual(TouchTargets.choose(CGPoint(x: 16.75, y: 45), keys: rows, prior: [:], pitch: pitch), 0)
+    }
+
+    func testSpaceEdgeShiftStaysSmall() {
+        XCTAssertEqual(TouchTargets.spaceEdgeShift(bias: 0), 0)
+        XCTAssertEqual(TouchTargets.spaceEdgeShift(bias: 9), 5)
+        XCTAssertEqual(TouchTargets.spaceEdgeShift(bias: -9), -5)
+        XCTAssertGreaterThan(TouchTargets.slideThreshold(pitch: 39.5), 8)
+    }
+
+    func testSpaceBias() {
+        XCTAssertLessThan(TouchTargets.spaceBias(word: "", isWord: false, canContinue: false), 0)
+        XCTAssertLessThan(TouchTargets.spaceBias(word: "hel", isWord: false, canContinue: true), 0)
+        XCTAssertGreaterThan(TouchTargets.spaceBias(word: "hello", isWord: true, canContinue: false), 0.5)
+        XCTAssertGreaterThan(TouchTargets.spaceBias(word: "the", isWord: true, canContinue: true), 0)
+        // A stray letter the checker happens to accept isn't a finished word.
+        XCTAssertLessThan(TouchTargets.spaceBias(word: "b", isWord: true, canContinue: true), 0)
+        XCTAssertGreaterThan(TouchTargets.spaceBias(word: "I", isWord: true, canContinue: true), 0)
+        XCTAssertEqual(TouchTargets.spaceBias(word: "sesh", isWord: false, canContinue: false), 0)
+    }
+
+    func testTouchBiasLearnsASteadyMiss() {
+        var bias = TouchBias()
+        // Nothing is corrected until there's enough to go on.
+        for _ in 0..<30 { bias.learn(offset: CGSize(width: 3, height: 8), leftHalf: true, pitch: pitch) }
+        XCTAssertEqual(bias.correction(leftHalf: true), .zero)
+        for _ in 0..<300 { bias.learn(offset: CGSize(width: 3, height: 8), leftHalf: true, pitch: pitch) }
+        let fix = bias.correction(leftHalf: true)
+        XCTAssertEqual(fix.width, 3 * 0.75, accuracy: 0.05)
+        XCTAssertEqual(fix.height, 6, accuracy: 0.05)          // 8 × 0.75, right at the limit
+        // The other thumb is untouched.
+        XCTAssertEqual(bias.correction(leftHalf: false), .zero)
+        // Slips (a whole key off) teach nothing.
+        var other = TouchBias()
+        for _ in 0..<300 { other.learn(offset: CGSize(width: 35, height: 0), leftHalf: false, pitch: pitch) }
+        XCTAssertEqual(other.correction(leftHalf: false), .zero)
+        // The correction never passes its limit however large the miss.
+        for _ in 0..<400 { other.learn(offset: CGSize(width: -25, height: 30), leftHalf: false, pitch: pitch) }
+        XCTAssertEqual(other.correction(leftHalf: false).width, -TouchBias.limit.width)
+        XCTAssertEqual(other.correction(leftHalf: false).height, TouchBias.limit.height)
+        // And it survives a round trip through storage.
+        let data = try! JSONEncoder().encode(bias)
+        XCTAssertEqual(try! JSONDecoder().decode(TouchBias.self, from: data), bias)
+    }
+
     func testEnglishPrior() {
         let prior = TouchTargets.english(prefix: "th", completions: ["the", "that", "this", "they", "there", "then"])
         XCTAssertGreaterThan(prior["e"]!, prior["r"]!)
