@@ -66,7 +66,8 @@ struct TypingSurface: View {
 }
 
 /// Composing pinyin: the pinyin and its candidates. Typing English: up to three suggestions.
-/// Otherwise: the dictation language (Murmur's mic is the bottom-right key).
+/// Otherwise: the dictation language. Murmur's mic sits at the bar's right end, where Apple's
+/// keyboard has its bar button, except while composing (the candidate chevron is there).
 private struct TopBar: View {
     @ObservedObject var typist: Typist
     @ObservedObject var bar: TypingBar
@@ -77,10 +78,13 @@ private struct TopBar: View {
             if bar.isComposing {
                 composition
                 expandButton
-            } else if !bar.suggestions.isEmpty {
-                SuggestionRow(typist: typist, bar: bar)
             } else {
-                idle
+                if !bar.suggestions.isEmpty {
+                    SuggestionRow(typist: typist, bar: bar)
+                } else {
+                    idle
+                }
+                micButton
             }
         }
         .padding(.horizontal, 4)
@@ -119,6 +123,21 @@ private struct TopBar: View {
         .accessibilityLabel(typist.candidatesExpanded ? "Fewer candidates" : "More candidates")
     }
 
+    private var micButton: some View {
+        Button {
+            typist.key(.mic)
+        } label: {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(dictation.hasFullAccess ? KeyStyle.cobalt : Color.secondary.opacity(0.5))
+                .frame(width: 44)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(KeyPress())
+        .accessibilityLabel("Dictate with Murmur")
+    }
+
     private var idle: some View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
@@ -131,7 +150,6 @@ private struct TopBar: View {
                 }
                 Button(action: dictation.cycleLanguage) {
                     HStack(spacing: 4) {
-                        Image(systemName: "mic.fill").font(.system(size: 11))
                         Text(dictation.languageLabel)
                             .font(.system(size: 13, weight: .semibold, design: .rounded))
                     }
@@ -150,7 +168,6 @@ private struct TopBar: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .padding(.trailing, 6)
     }
 }
 

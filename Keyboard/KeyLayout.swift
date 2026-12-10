@@ -101,7 +101,8 @@ enum KeyLayout {
             ]
         }
 
-        // 123 · emoji · 中/EN · space · return · mic. Address fields swap emoji for their own keys
+        // 123 · emoji · 中/EN · space · return, as Apple's (Murmur's mic is in the bar above, so
+        // there's only the system's mic below the keys, not two). Address fields swap emoji for their own keys
         // (@ and . or / and .) but keep 中/EN, so searches can be typed in either language.
         let address: [String]?
         switch input.keyboardType {
@@ -111,16 +112,15 @@ enum KeyLayout {
         case .webSearch: address = ["."]
         default: address = nil
         }
-        // Apple's row is 123 1.25 · emoji 1.25 · space 5 · return 2.5; 中/EN and the mic take
-        // their room from space and return (return shows a glyph, so it can be narrower).
+        // Apple's row is 123 1.25 · emoji 1.25 · space 5 · return 2.5; 中/EN takes its room from
+        // space, so 123, emoji and return sit exactly where Apple's do.
         var bottom: [KeySpec] = [fn(.layer(input.layer == .letters ? .numbers : .letters), 1.25)]
         if input.showsGlobe { bottom.append(fn(.globe, 1.0)) }
         if address == nil { bottom.append(fn(.emoji, 1.25)) }
         bottom.append(fn(.mode, 1.0))
         bottom.append(KeySpec(kind: .space, width: .flex))
         if let address { bottom += address.map { char($0) } }
-        bottom.append(KeySpec(kind: .ret, width: .units(1.75), tone: input.returnIsAction ? .action : .function))
-        bottom.append(fn(.mic, 1.0))
+        bottom.append(KeySpec(kind: .ret, width: .units(2.5), tone: input.returnIsAction ? .action : .function))
         rows.append(bottom)
         return rows
     }
