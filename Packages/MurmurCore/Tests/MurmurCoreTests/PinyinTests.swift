@@ -1,0 +1,107 @@
+import XCTest
+@testable import MurmurCore
+
+final class PinyinTests: XCTestCase {
+    /// The real bundled dictionary, read from the repo.
+    static let dict: PinyinDictionary = {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Keyboard/Resources/pinyin.tsv")
+        return try! PinyinDictionary(contentsOf: url)
+    }()
+
+    private func top(_ input: String, _ n: Int = 1) -> [String] {
+        Array(Self.dict.candidates(for: input).prefix(n).map(\.text))
+    }
+
+    func testLoads() {
+        XCTAssertGreaterThan(Self.dict.count, 50_000)
+    }
+
+    func testCommonWords() {
+        XCTAssertEqual(top("nihao"), ["你好"])
+        XCTAssertEqual(top("zhongguo"), ["中国"])
+        XCTAssertEqual(top("ni"), ["你"])
+        XCTAssertEqual(top("wo"), ["我"])
+        XCTAssertEqual(top("nv"), ["女"])
+    }
+
+    func testSentence() {
+        XCTAssertEqual(top("jintiantianqihenhao"), ["今天天气很好"])
+        XCTAssertEqual(top("woaini"), ["我爱你"])
+    }
+
+    func testUnfinishedLastSyllable() {
+        XCTAssertEqual(top("zhongg"), ["中国"])
+        XCTAssertTrue(top("nih", 3).contains("你好"))
+    }
+
+    func testInitialsOnly() {
+        XCTAssertTrue(top("zg", 5).contains("中国"), "\(top("zg", 5))")
+    }
+
+    func testApostropheBreak() {
+        XCTAssertEqual(top("xi'an"), ["西安"])
+        XCTAssertTrue(top("xian", 5).contains("先"))
+    }
+
+    func testPartialCoverageComesAfterWhole() {
+        let c = Self.dict.candidates(for: "nihao")
+        XCTAssertEqual(c.first?.consumed, 5)
+        XCTAssertTrue(c.contains { $0.text == "你" && $0.consumed == 2 })
+        // Coverage never goes back up after the whole-input block.
+        let tail = c.drop { $0.consumed == 5 }
+        XCTAssertEqual(tail.map(\.consumed), tail.map(\.consumed).sorted(by: >))
+    }
+
+    func testSegmented() {
+        XCTAssertEqual(Self.dict.segmented("nihaoma"), "ni hao ma")
+        XCTAssertEqual(Self.dict.segmented("zhongg"), "zhong g")
+        XCTAssertEqual(Self.dict.segmented("xi'an"), "xi an")
+    }
+
+    func testBoostPromotesPickedWord() {
+        let d = Self.dict
+        let before = d.candidates(for: "shi").map(\.text)
+        let target = before[3]
+        d.boost = [target: 20]
+        XCTAssertEqual(d.candidates(for: "shi").first?.text, target)
+        d.boost = [:]
+    }
+
+    func testComposerPicksInSteps() {
+        var c = PinyinComposer()
+        "nihao".forEach { c.type($0) }
+        XCTAssertNil(c.choose(PinyinCandidate(text: "你", consumed: 2)))
+        XCTAssertEqual(c.pending, "hao")
+        XCTAssertEqual(c.choose(PinyinCandidate(text: "好", consumed: 3)), "你好")
+        XCTAssertFalse(c.isComposing)
+    }
+
+    func testComposerBackspaceUndoesPick() {
+        var c = PinyinComposer()
+        "nihao".forEach { c.type($0) }
+        _ = c.choose(PinyinCandidate(text: "你", consumed: 2))
+        "".forEach { _ in }
+        c.backspace(); c.backspace(); c.backspace()
+        XCTAssertEqual(c.pending, "")
+        c.backspace()
+        XCTAssertEqual(c.pending, "ni")
+        XCTAssertTrue(c.picked.isEmpty)
+    }
+
+    func testComposerCommitRaw() {
+        var c = PinyinComposer()
+        "xi'an".forEach { c.type($0) }
+        XCTAssertEqual(c.commitRaw(), "xian")
+    }
+
+    func testSpeed() {
+        let start = Date()
+        for input in ["jintiantianqihenhao", "zhonghuarenmingongheguo", "zgrmyh", "shi", "w"] {
+            _ = Self.dict.candidates(for: input)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+    }
+}

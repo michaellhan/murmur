@@ -2,72 +2,258 @@ import MurmurCore
 import SwiftUI
 import UIKit
 
-/// Three bands, top to bottom: the lyric strip (takes whatever height is left, so there is
-/// never dead space), the mic row, and one row of keys sized like the system keyboard's.
+/// Typing: a suggestion bar (English suggestions, pinyin candidates, or the dictation mic) over
+/// four rows of keys. Dictating: the live words fill the keyboard, with stop and cancel below.
 struct KeyboardView: View {
     @ObservedObject var model: KeyboardModel
+    @ObservedObject var typist: Typist
 
     var body: some View {
+        Group {
+            if model.isDictating {
+                dictation
+            } else {
+                VStack(spacing: 0) {
+                    TopBar(model: model, typist: typist)
+                        .frame(height: 44)
+                    if typist.candidatesExpanded {
+                        CandidateGrid(typist: typist)
+                    } else {
+                        KeysGrid(rows: KeyLayout.rows(layoutInput),
+                                 labels: KeyLabels(shift: typist.shift, mode: typist.mode, returnLabel: model.returnLabel),
+                                 events: KeyEvents(key: { typist.key($0) }, moveCursor: { typist.moveCursor($0) }),
+                                 controller: model.inputController)
+                            .padding(.top, 4)
+                            .padding(.bottom, 4)
+                    }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: model.isDictating)
+    }
+
+    private var layoutInput: KeyboardLayoutInput {
+        KeyboardLayoutInput(mode: typist.mode, layer: typist.layer, keyboardType: typist.keyboardType,
+                            showsGlobe: model.showsGlobe, returnIsAction: model.returnIsAction)
+    }
+
+    private var dictation: some View {
         VStack(spacing: 0) {
             LyricStrip(model: model)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            controls
-                .frame(height: 84)
-            keys
-                .frame(height: KeyStyle.keyHeight)
+            HStack {
+                Pill(action: model.cycleLanguage) {
+                    Text(model.languageMode.shortLabel)
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                }
+                .accessibilityLabel("Language: \(model.languageMode.rawValue)")
+                Spacer()
+                MicButton(phase: model.displayPhase, enabled: model.hasFullAccess, action: model.micTapped)
+                Spacer()
+                Pill(action: model.cancelTapped) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .bold))
+                }
+                .opacity(model.displayPhase == .recording ? 1 : 0)
+                .disabled(model.displayPhase != .recording)
+                .accessibilityLabel("Cancel dictation")
+            }
+            .frame(height: 96)
         }
         .padding(.horizontal, KeyStyle.edge)
         .padding(.top, 10)
-        .padding(.bottom, 4)
+        .padding(.bottom, 8)
+    }
+}
+
+/// The strip above the keys. Composing pinyin: the pinyin and its candidates. Typing English: up
+/// to three suggestions. Otherwise: the dictation language and the mic.
+private struct TopBar: View {
+    @ObservedObject var model: KeyboardModel
+    @ObservedObject var typist: Typist
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if typist.composer.isComposing {
+                composition
+                expandButton
+            } else {
+                if typist.suggestions.isEmpty {
+                    idle
+                } else {
+                    SuggestionRow(typist: typist)
+                }
+                mic
+            }
+        }
+        .padding(.horizontal, 4)
     }
 
-    private var controls: some View {
-        HStack {
-            Pill(action: model.cycleLanguage) {
-                Text(model.languageMode.shortLabel)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+    private var composition: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(typist.compositionDisplay)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.leading, 8)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(Array(typist.candidates.prefix(60).enumerated()), id: \.offset) { index, candidate in
+                        Button {
+                            UIDevice.current.playInputClick()
+                            typist.pick(candidate)
+                        } label: {
+                            Text(candidate.text)
+                                .font(.system(size: 20, weight: index == 0 ? .semibold : .regular))
+                                .foregroundStyle(index == 0 ? KeyStyle.cobalt : .primary)
+                                .padding(.horizontal, 10)
+                                .frame(maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if typist.candidates.isEmpty {
+                        Text(typist.dictionaryReady ? " " : "…")
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                    }
+                }
             }
-            .disabled(!model.hasFullAccess)
-            .opacity(model.hasFullAccess ? 1 : 0.4)
-            .accessibilityLabel("Language: \(model.languageMode.rawValue)")
-
-            Spacer()
-            MicButton(phase: model.displayPhase, enabled: model.hasFullAccess, action: model.micTapped)
-            Spacer()
-
-            // Always laid out, so the mic stays centred; only visible while recording.
-            Pill(action: model.cancelTapped) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
-            }
-            .opacity(model.displayPhase == .recording ? 1 : 0)
-            .disabled(model.displayPhase != .recording)
-            .accessibilityLabel("Cancel dictation")
-            .accessibilityHidden(model.displayPhase != .recording)
+            .scrollIndicators(.hidden)
+            .id(typist.composer.pending + typist.composer.pickedText)
         }
-        .animation(.easeOut(duration: 0.15), value: model.displayPhase)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var keys: some View {
-        HStack(spacing: KeyStyle.gap) {
-            if model.showsGlobe {
-                GlobeKey(controller: model.inputController)
-                    .frame(width: 46)
-                    .background(KeyStyle.secondaryKey, in: KeyStyle.keyShape)
-            }
-            Key(style: KeyStyle.primaryKey, action: model.space) {
-                Text("space")
-            }
-            .accessibilityLabel("Space")
-            RepeatingDeleteKey(action: model.deleteBackward)
-                .frame(width: 64)
-            Key(style: model.returnIsAction ? KeyStyle.cobalt : KeyStyle.secondaryKey,
-                foreground: model.returnIsAction ? .white : .primary,
-                action: model.returnKey) {
-                Text(model.returnLabel)
-            }
-            .frame(width: 92)
+    private var expandButton: some View {
+        Button {
+            typist.candidatesExpanded.toggle()
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 16, weight: .semibold))
+                .rotationEffect(.degrees(typist.candidatesExpanded ? 180 : 0))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(typist.candidatesExpanded ? "Fewer candidates" : "More candidates")
+    }
+
+    private var idle: some View {
+        HStack(spacing: 8) {
+            if model.hasFullAccess {
+                Button(action: model.cycleLanguage) {
+                    Text(model.languageMode.shortLabel)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(KeyStyle.secondaryKey.opacity(0.6), in: Capsule())
+                }
+                .buttonStyle(KeyPress())
+                .accessibilityLabel("Dictation language: \(model.languageMode.rawValue)")
+                if let message = model.message, model.displayPhase == .idle {
+                    Text(message)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else {
+                Text("Allow Full Access to dictate")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 6)
+    }
+
+    private var mic: some View {
+        Button(action: model.micTapped) {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 52, height: 34)
+                .background(KeyStyle.cobalt, in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(KeyPress())
+        .disabled(!model.hasFullAccess)
+        .opacity(model.hasFullAccess ? 1 : 0.35)
+        .padding(.leading, 6)
+        .padding(.trailing, 2)
+        .accessibilityLabel("Dictate")
+    }
+}
+
+/// Up to three English suggestions in equal slots. A correction that space will apply sits in a
+/// tinted slot; the word as typed shows in quotes beside it.
+private struct SuggestionRow: View {
+    @ObservedObject var typist: Typist
+
+    var body: some View {
+        let items = typist.suggestions
+        let hasCorrection = items.contains { $0.kind == .correction }
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.3))
+                        .frame(width: 1, height: 22)
+                }
+                Button {
+                    UIDevice.current.playInputClick()
+                    typist.pick(item)
+                } label: {
+                    Text(item.kind == .literal && hasCorrection ? "\u{201C}\(item.text)\u{201D}" : item.text)
+                        .font(.system(size: 16, weight: item.kind == .correction ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(item.kind == .correction ? KeyStyle.secondaryKey.opacity(0.5) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Every candidate in a grid, in place of the keys.
+private struct CandidateGrid: View {
+    @ObservedObject var typist: Typist
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 0)], spacing: 0) {
+                ForEach(Array(typist.candidates.enumerated()), id: \.offset) { index, candidate in
+                    Button {
+                        UIDevice.current.playInputClick()
+                        typist.pick(candidate)
+                    } label: {
+                        Text(candidate.text)
+                            .font(.system(size: 20, weight: index == 0 ? .semibold : .regular))
+                            .foregroundStyle(index == 0 ? KeyStyle.cobalt : .primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -188,27 +374,6 @@ private struct MicButton: View {
     }
 }
 
-private struct Key<Label: View>: View {
-    let style: Color
-    var foreground: Color = .primary
-    let action: () -> Void
-    @ViewBuilder let label: Label
-
-    var body: some View {
-        Button {
-            UIDevice.current.playInputClick()
-            action()
-        } label: {
-            label
-                .font(.system(size: 16))
-                .foregroundStyle(foreground)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(style, in: KeyStyle.keyShape)
-                .contentShape(KeyStyle.keyShape)
-        }
-        .buttonStyle(KeyPress())
-    }
-}
 
 /// Small capsule beside the mic. Plain style, so the label never picks up the tint colour.
 private struct Pill<Label: View>: View {
@@ -238,54 +403,4 @@ private struct KeyPress: ButtonStyle {
     }
 }
 
-/// Deletes once on touch, then repeats while held (like the system keyboard).
-private struct RepeatingDeleteKey: View {
-    let action: () -> Void
-    @State private var timer: Timer?
-    @State private var pressed = false
 
-    var body: some View {
-        Image(systemName: pressed ? "delete.left.fill" : "delete.left")
-            .font(.system(size: 18))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(.primary)
-            .background(pressed ? KeyStyle.primaryKey : KeyStyle.secondaryKey, in: KeyStyle.keyShape)
-            .contentShape(KeyStyle.keyShape)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard !pressed else { return }
-                        pressed = true
-                        UIDevice.current.playInputClick()
-                        action()
-                        timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { _ in
-                            timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { _ in action() }
-                        }
-                    }
-                    .onEnded { _ in
-                        pressed = false
-                        timer?.invalidate()
-                        timer = nil
-                    }
-            )
-            .accessibilityLabel("Delete")
-            .accessibilityAddTraits(.isButton)
-    }
-}
-
-/// The system's input-mode switcher needs a UIKit control wired to handleInputModeList.
-private struct GlobeKey: UIViewRepresentable {
-    weak var controller: UIInputViewController?
-
-    func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "globe"), for: .normal)
-        button.tintColor = .label
-        if let controller {
-            button.addTarget(controller, action: #selector(UIInputViewController.handleInputModeList(from:with:)), for: .allTouchEvents)
-        }
-        return button
-    }
-
-    func updateUIView(_ button: UIButton, context: Context) {}
-}

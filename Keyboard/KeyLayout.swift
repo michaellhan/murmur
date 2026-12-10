@@ -1,0 +1,121 @@
+import UIKit
+
+enum TypingMode: String {
+    case english
+    case pinyin
+}
+
+enum KeyLayer {
+    case letters
+    case numbers
+    case symbols
+}
+
+enum ShiftState {
+    case off
+    case on
+    case locked
+}
+
+enum KeyKind: Equatable {
+    case char(String)
+    case shift
+    case delete
+    case layer(KeyLayer)
+    case mode
+    case space
+    case ret
+    case globe
+    /// Empty room between keys (row 3's gaps beside shift and delete).
+    case spacer
+}
+
+enum KeyWidth: Equatable {
+    /// Multiples of a letter key (a 10-key row is 10 units).
+    case units(CGFloat)
+    /// Takes whatever the row has left (the space bar).
+    case flex
+}
+
+enum KeyTone {
+    case letter
+    case function
+    case action
+}
+
+struct KeySpec: Equatable {
+    let kind: KeyKind
+    let width: KeyWidth
+    var tone: KeyTone = .letter
+
+    var isSpacer: Bool { kind == .spacer }
+}
+
+/// Everything the layout depends on.
+struct KeyboardLayoutInput: Equatable {
+    var mode: TypingMode
+    var layer: KeyLayer
+    var keyboardType: UIKeyboardType
+    var showsGlobe: Bool
+    var returnIsAction: Bool
+}
+
+/// iPhone portrait layouts modelled on the system keyboard: ten-unit rows, row 2 inset half a
+/// key, shift and delete at the ends of row 3, and a bottom row of 123 · 中/EN · space · return.
+enum KeyLayout {
+    static func rows(_ input: KeyboardLayoutInput) -> [[KeySpec]] {
+        let chinese = input.mode == .pinyin
+        var rows: [[KeySpec]]
+        switch input.layer {
+        case .letters:
+            rows = [
+                chars("qwertyuiop"),
+                chars("asdfghjkl"),
+                [fn(.shift, 1.35), gap(0.15)] + chars("zxcvbnm") + [gap(0.15), fn(.delete, 1.35)],
+            ]
+        case .numbers:
+            let second = chinese
+                ? ["-", "/", "：", "；", "（", "）", "¥", "@", "“", "”"]
+                : ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""]
+            let third = chinese ? ["。", "，", "、", "？", "！"] : [".", ",", "?", "!", "'"]
+            rows = [
+                chars("1234567890"),
+                second.map { char($0) },
+                [fn(.layer(.symbols), 1.35), gap(0.15)] + third.map { char($0, 1.4) } + [gap(0.15), fn(.delete, 1.35)],
+            ]
+        case .symbols:
+            let first = chinese
+                ? ["【", "】", "｛", "｝", "#", "%", "^", "*", "+", "="]
+                : ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="]
+            let second = chinese
+                ? ["_", "—", "\\", "|", "～", "《", "》", "$", "&", "·"]
+                : ["_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"]
+            let third = chinese ? ["…", "，", "^_^", "？", "！"] : [".", ",", "?", "!", "'"]
+            rows = [
+                first.map { char($0) },
+                second.map { char($0) },
+                [fn(.layer(.numbers), 1.35), gap(0.15)] + third.map { char($0, 1.4) } + [gap(0.15), fn(.delete, 1.35)],
+            ]
+        }
+
+        var bottom: [KeySpec] = [fn(.layer(input.layer == .letters ? .numbers : .letters), 1.25), fn(.mode, 1.25)]
+        if input.showsGlobe { bottom.append(fn(.globe, 1.25)) }
+        bottom.append(KeySpec(kind: .space, width: .flex))
+        switch input.keyboardType {
+        case .emailAddress:
+            bottom += [char("@"), char(".")]
+        case .URL, .webSearch:
+            bottom += [char("/"), char(".")]
+        default:
+            break
+        }
+        bottom.append(KeySpec(kind: .ret, width: .units(2.4), tone: input.returnIsAction ? .action : .function))
+        rows.append(bottom)
+        return rows
+    }
+
+    private static func chars(_ s: String) -> [KeySpec] { s.map { char(String($0)) } }
+    private static func char(_ s: String, _ w: CGFloat = 1) -> KeySpec { KeySpec(kind: .char(s), width: .units(w)) }
+    private static func fn(_ k: KeyKind, _ w: CGFloat) -> KeySpec { KeySpec(kind: k, width: .units(w), tone: .function) }
+    private static func gap(_ w: CGFloat) -> KeySpec { KeySpec(kind: .spacer, width: .units(w)) }
+}

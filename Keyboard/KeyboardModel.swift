@@ -24,15 +24,33 @@ final class KeyboardModel: ObservableObject {
     /// belongs in this text field, however long the model took (first run can take minutes).
     private var awaitingFinal = false
 
+    let typist: Typist
+
     init(controller: KeyboardViewController) {
         self.controller = controller
+        typist = Typist(controller: controller)
+        typist.onModeChange = { [weak self] mode in self?.typingModeChanged(mode) }
     }
+
+    /// Dictation follows 中/EN, unless it is on Auto (which already handles both).
+    private func typingModeChanged(_ mode: TypingMode) {
+        guard let store, languageMode != .auto else { return }
+        var settings = store.settings
+        settings.languageMode = mode == .pinyin ? .chinese : .english
+        guard settings.languageMode != languageMode else { return }
+        store.writeSettings(settings)
+        languageMode = settings.languageMode
+        DarwinNotifier.post(MurmurIDs.settingsNotification)
+    }
+
+    var isDictating: Bool { displayPhase == .recording || displayPhase == .finishing }
 
     var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
     var inputController: UIInputViewController? { controller }
 
     func appear() {
         guard let controller else { return }
+        typist.appear()
         hasFullAccess = controller.hasFullAccess
         store = hasFullAccess ? SharedStore.appGroup() : nil
         refreshReturnKey()
@@ -75,6 +93,7 @@ final class KeyboardModel: ObservableObject {
     }
 
     func disappear() {
+        typist.disappear()
         timer?.invalidate()
         timer = nil
         notifier = nil
@@ -154,9 +173,6 @@ final class KeyboardModel: ObservableObject {
         proxy.insertText(prepared)
     }
 
-    func space() { proxy?.insertText(" ") }
-    func deleteBackward() { proxy?.deleteBackward() }
-    func returnKey() { proxy?.insertText("\n") }
 
     func refreshReturnKey() {
         switch proxy?.returnKeyType ?? .default {
@@ -188,10 +204,8 @@ final class KeyboardModel: ObservableObject {
             return (message ?? "Listening…", nil)
         case .finishing:
             return (message ?? "Finishing…", nil)
-        case .live:
+        case .live, .idle:
             return ("Tap to talk", nil)
-        case .idle:
-            return ("Tap to talk", "Murmur opens for a moment. Tap ◀ to come back.")
         }
     }
 

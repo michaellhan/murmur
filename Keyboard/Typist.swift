@@ -1,0 +1,465 @@
+import MurmurCore
+import UIKit
+
+/// One slot in the English suggestion bar.
+struct Suggestion: Equatable, Identifiable {
+    enum Kind { case literal, correction, completion }
+    let text: String
+    let kind: Kind
+    var id: String { "\(kind)-\(text)" }
+}
+
+/// Everything about typing: layers, shift, English autocorrect and suggestions, and pinyin
+/// composition. Talks to the text field only through the controller's document proxy.
+@MainActor
+final class Typist: ObservableObject {
+    @Published private(set) var mode: TypingMode
+    @Published private(set) var layer: KeyLayer = .letters
+    @Published private(set) var shift: ShiftState = .off
+    @Published private(set) var suggestions: [Suggestion] = []
+    @Published private(set) var candidates: [PinyinCandidate] = []
+    @Published private(set) var composer = PinyinComposer()
+    @Published var candidatesExpanded = false
+    @Published private(set) var dictionaryReady = false
+
+    /// Called when the person switches between 中 and EN.
+    var onModeChange: ((TypingMode) -> Void)?
+
+    private weak var controller: UIInputViewController?
+    private let checker = UITextChecker()
+    private var lexicon: [String: String] = [:]
+    private var lastShiftTap = Date.distantPast
+    /// The previous key was a space we typed (for double-space → ". ").
+    private var lastWasSpace = false
+    /// The last autocorrection, so an immediate delete can undo it.
+    private var lastCorrection: (original: String, replaced: String)?
+
+    private static var dictionary: PinyinDictionary?
+    private static let defaults = UserDefaults.standard
+    private static let picksKey = "pinyinPicks"
+
+    init(controller: UIInputViewController) {
+        self.controller = controller
+        mode = TypingMode(rawValue: Self.defaults.string(forKey: "typingMode") ?? "") ?? .english
+        controller.requestSupplementaryLexicon { [weak self] lex in
+            var map: [String: String] = [:]
+            for entry in lex.entries where entry.userInput != entry.documentText {
+                map[entry.userInput.lowercased()] = entry.documentText
+            }
+            Task { @MainActor in self?.lexicon = map }
+        }
+        if mode == .pinyin { loadDictionary() }
+    }
+
+    private var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
+    var language: String {
+        let preferred = UITextChecker.availableLanguages.first { $0.hasPrefix("en") }
+        return UITextChecker.availableLanguages.contains("en_US") ? "en_US" : (preferred ?? "en_US")
+    }
+
+    var keyboardType: UIKeyboardType { proxy?.keyboardType ?? .default }
+
+    // MARK: Lifecycle
+
+    func appear() {
+        switch keyboardType {
+        case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation:
+            layer = .numbers
+        default:
+            layer = .letters
+        }
+        composer.reset()
+        candidates = []
+        candidatesExpanded = false
+        refreshContext()
+    }
+
+    func disappear() {
+        if composer.isComposing { proxy?.insertText(composer.commitRaw()) }
+        candidates = []
+    }
+
+    /// The text field changed under us (cursor moved, field switched).
+    func textDidChange() {
+        guard !composer.isComposing else { return }
+        refreshContext()
+    }
+
+    // MARK: Keys
+
+    func key(_ kind: KeyKind) {
+        switch kind {
+        case .char(let s): type(s)
+        case .shift: tapShift()
+        case .delete: delete()
+        case .layer(let target):
+            layer = target
+            lastWasSpace = false
+        case .mode: toggleMode()
+        case .space: space()
+        case .ret: returnKey()
+        case .globe, .spacer: break
+        }
+    }
+
+    func moveCursor(_ by: Int) {
+        guard !composer.isComposing else { return }
+        proxy?.adjustTextPosition(byCharacterOffset: by)
+        lastCorrection = nil
+        lastWasSpace = false
+    }
+
+    private func type(_ s: String) {
+        lastWasSpace = false
+        let letter = s.count == 1 && s.first!.isASCII && s.first!.isLetter
+        if mode == .pinyin, composer.isComposing, s == "'" {
+            // Syllable break inside pinyin ("xi'an").
+            composer.type("'")
+            layer = .letters
+            refreshCandidates()
+            return
+        }
+        if mode == .pinyin, layer == .letters, letter, shift == .off || composer.isComposing {
+            composer.type(Character(s.lowercased()))
+            refreshCandidates()
+            return
+        }
+        commitComposition()
+        var text = s
+        if letter, shift != .off { text = s.uppercased() }
+        if !letter, ".,?!;:".contains(s), mode == .english { autocorrectCurrentWord() }
+        lastCorrection = nil
+        proxy?.insertText(text)
+        if shift == .on { shift = .off }
+        if layer != .letters, s == "'" { layer = .letters }
+        refreshContext()
+    }
+
+    private func tapShift() {
+        let now = Date()
+        switch shift {
+        case .off:
+            shift = .on
+        case .on:
+            shift = now.timeIntervalSince(lastShiftTap) < 0.35 ? .locked : .off
+        case .locked:
+            shift = .off
+        }
+        lastShiftTap = now
+    }
+
+    private func delete() {
+        lastWasSpace = false
+        if composer.isComposing {
+            composer.backspace()
+            refreshCandidates()
+            return
+        }
+        guard let proxy else { return }
+        if let fix = lastCorrection, (proxy.documentContextBeforeInput ?? "").hasSuffix(fix.replaced + " ") {
+            for _ in 0..<(fix.replaced.count + 1) { proxy.deleteBackward() }
+            proxy.insertText(fix.original)
+            checker.ignoreWord(fix.original)
+            lastCorrection = nil
+            refreshContext()
+            return
+        }
+        lastCorrection = nil
+        proxy.deleteBackward()
+        refreshContext()
+    }
+
+    private func space() {
+        if composer.isComposing {
+            if let first = candidates.first {
+                pick(first)
+            } else {
+                proxy?.insertText(composer.commitRaw())
+                refreshCandidates()
+            }
+            return
+        }
+        guard let proxy else { return }
+        let before = proxy.documentContextBeforeInput ?? ""
+        if lastWasSpace, mode == .english, before.hasSuffix(" "),
+           let prev = before.dropLast().last, prev.isLetter || prev.isNumber {
+            // Double space: ". " (as on the system keyboard).
+            proxy.deleteBackward()
+            proxy.insertText(". ")
+            lastWasSpace = false
+            lastCorrection = nil
+        } else {
+            if mode == .english { autocorrectCurrentWord() } else { lastCorrection = nil }
+            proxy.insertText(" ")
+            lastWasSpace = true
+        }
+        if layer != .letters { layer = .letters }
+        refreshContext()
+    }
+
+    private func returnKey() {
+        lastWasSpace = false
+        lastCorrection = nil
+        if composer.isComposing {
+            proxy?.insertText(composer.commitRaw())
+            refreshCandidates()
+            return
+        }
+        proxy?.insertText("\n")
+        refreshContext()
+    }
+
+    private func toggleMode() {
+        commitComposition(raw: true)
+        mode = mode == .english ? .pinyin : .english
+        Self.defaults.set(mode.rawValue, forKey: "typingMode")
+        layer = .letters
+        candidatesExpanded = false
+        if mode == .pinyin { loadDictionary() }
+        refreshContext()
+        onModeChange?(mode)
+    }
+
+    // MARK: Suggestions and candidates
+
+    func pick(_ suggestion: Suggestion) {
+        guard let proxy else { return }
+        let word = currentWord()
+        for _ in 0..<word.count { proxy.deleteBackward() }
+        proxy.insertText(suggestion.text + " ")
+        if suggestion.kind == .literal { checker.ignoreWord(suggestion.text) }
+        lastCorrection = nil
+        lastWasSpace = true
+        refreshContext()
+    }
+
+    func pick(_ candidate: PinyinCandidate) {
+        if let text = composer.choose(candidate) {
+            proxy?.insertText(text)
+            candidatesExpanded = false
+        }
+        remember(candidate.text)
+        refreshCandidates()
+    }
+
+    /// Commits whatever is being composed: the top candidates, or the raw letters.
+    private func commitComposition(raw: Bool = false) {
+        guard composer.isComposing else { return }
+        if raw {
+            proxy?.insertText(composer.commitRaw())
+        } else {
+            var guardCount = 0
+            while composer.isComposing, guardCount < 20 {
+                guardCount += 1
+                guard let first = Self.dictionary?.candidates(for: composer.pending, limit: 1).first,
+                      !composer.pending.isEmpty else {
+                    proxy?.insertText(composer.commitRaw())
+                    break
+                }
+                if let text = composer.choose(first) { proxy?.insertText(text) }
+            }
+        }
+        candidates = []
+        candidatesExpanded = false
+    }
+
+    /// The pinyin line above the candidates: picked words, then the rest split into syllables.
+    var compositionDisplay: String {
+        let rest = Self.dictionary?.segmented(composer.pending) ?? composer.pending
+        return composer.pickedText + rest
+    }
+
+    private func refreshCandidates() {
+        if composer.pending.isEmpty {
+            if composer.isComposing {
+                // Everything left was picked already; shouldn't linger.
+                proxy?.insertText(composer.commitRaw())
+            }
+            candidates = []
+            candidatesExpanded = false
+            refreshContext()
+            return
+        }
+        candidates = Self.dictionary?.candidates(for: composer.pending) ?? []
+    }
+
+    private func refreshContext() {
+        refreshAutoShift()
+        refreshSuggestions()
+    }
+
+    private func refreshAutoShift() {
+        guard shift != .locked, layer == .letters else { return }
+        guard mode == .english, let proxy else {
+            if shift == .on, mode == .pinyin { shift = .off }
+            return
+        }
+        let before = proxy.documentContextBeforeInput ?? ""
+        let should: Bool
+        switch proxy.autocapitalizationType ?? .sentences {
+        case .none: should = false
+        case .allCharacters: should = true
+        case .words: should = before.isEmpty || before.last!.isWhitespace
+        default:
+            let trimmed = before.trimmingCharacters(in: .whitespaces)
+            should = trimmed.isEmpty || before.hasSuffix("\n")
+                || (before.last?.isWhitespace == true && [".", "!", "?"].contains(trimmed.last.map(String.init) ?? ""))
+        }
+        shift = should ? .on : .off
+    }
+
+    private var autocorrectEnabled: Bool {
+        guard mode == .english, let proxy else { return false }
+        if proxy.autocorrectionType == .no { return false }
+        switch proxy.keyboardType ?? .default {
+        case .emailAddress, .URL, .webSearch, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad:
+            return false
+        default:
+            return true
+        }
+    }
+
+    private func currentWord() -> String {
+        let before = proxy?.documentContextBeforeInput ?? ""
+        var word = ""
+        for ch in before.reversed() {
+            guard ch.isLetter || ch == "'" else { break }
+            word.insert(ch, at: word.startIndex)
+        }
+        while word.hasPrefix("'") { word.removeFirst() }
+        return word
+    }
+
+    private func refreshSuggestions() {
+        guard mode == .english, layer == .letters || !currentWord().isEmpty else {
+            suggestions = []
+            return
+        }
+        let word = currentWord()
+        guard !word.isEmpty, word.allSatisfy({ $0.isASCII }) else {
+            suggestions = []
+            return
+        }
+        var out: [Suggestion] = []
+        if autocorrectEnabled, let fix = correction(for: word) {
+            out = [Suggestion(text: word, kind: .literal), Suggestion(text: fix, kind: .correction)]
+            if let alt = guesses(for: word).first(where: { $0 != fix }) {
+                out.append(Suggestion(text: alt, kind: .completion))
+            }
+        } else {
+            var seen = Set([word.lowercased()])
+            let completions = checker.completions(forPartialWordRange: NSRange(location: 0, length: (word as NSString).length),
+                                                  in: word, language: language) ?? []
+            let matched = completions.map { matchCase($0, to: word) }
+            out.append(Suggestion(text: word, kind: .literal))
+            for c in matched where seen.insert(c.lowercased()).inserted {
+                out.append(Suggestion(text: c, kind: .completion))
+                if out.count == 3 { break }
+            }
+            if out.count == 1 { out = [] }
+        }
+        suggestions = out
+    }
+
+    private func guesses(for word: String) -> [String] {
+        let range = NSRange(location: 0, length: (word as NSString).length)
+        return (checker.guesses(forWordRange: range, in: word, language: language) ?? []).map { matchCase($0, to: word) }
+    }
+
+    /// What the word should become when space is pressed, or nil to leave it.
+    private func correction(for word: String) -> String? {
+        if let expansion = lexicon[word.lowercased()] { return expansion }
+        let lower = word.lowercased()
+        if let fixed = Self.contractions[lower] { return matchCase(fixed, to: word) }
+        guard word.count >= 2 else { return nil }
+        // Leave acronyms and mixed case alone.
+        if word.dropFirst().contains(where: { $0.isUppercase }) { return nil }
+        let range = NSRange(location: 0, length: (word as NSString).length)
+        let miss = checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false, language: language)
+        guard miss.location != NSNotFound else { return nil }
+        guard let best = guesses(for: word).first else { return nil }
+        let plain = best.lowercased().replacingOccurrences(of: "'", with: "")
+        guard plain == lower || Self.editDistance(best.lowercased(), lower) <= (word.count > 4 ? 2 : 1) else { return nil }
+        return best
+    }
+
+    private func autocorrectCurrentWord() {
+        lastCorrection = nil
+        guard autocorrectEnabled, let proxy else { return }
+        let word = currentWord()
+        guard !word.isEmpty, let fix = correction(for: word), fix != word else { return }
+        for _ in 0..<word.count { proxy.deleteBackward() }
+        proxy.insertText(fix)
+        lastCorrection = (word, fix)
+    }
+
+    private func matchCase(_ s: String, to word: String) -> String {
+        guard let first = word.first, first.isUppercase, let head = s.first else { return s }
+        return head.uppercased() + s.dropFirst()
+    }
+
+    static let contractions: [String: String] = [
+        "i": "I", "im": "I'm", "ive": "I've", "dont": "don't", "cant": "can't", "wont": "won't",
+        "didnt": "didn't", "doesnt": "doesn't", "isnt": "isn't", "wasnt": "wasn't", "arent": "aren't",
+        "werent": "weren't", "couldnt": "couldn't", "wouldnt": "wouldn't", "shouldnt": "shouldn't",
+        "havent": "haven't", "hasnt": "hasn't", "youre": "you're", "theyre": "they're", "thats": "that's",
+        "whats": "what's", "theres": "there's", "wheres": "where's", "youve": "you've", "theyve": "they've",
+        "youll": "you'll", "theyll": "they'll", "itll": "it'll",
+    ]
+
+    static func editDistance(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var prev = Array(0...b.count)
+        for i in 1...a.count {
+            var cur = [i] + [Int](repeating: 0, count: b.count)
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            prev = cur
+        }
+        return prev[b.count]
+    }
+
+    // MARK: Pinyin dictionary
+
+    private func loadDictionary() {
+        if let dict = Self.dictionary {
+            dict.boost = Self.boosts()
+            dictionaryReady = true
+            return
+        }
+        guard let url = Bundle.main.url(forResource: "pinyin", withExtension: "tsv") else { return }
+        Task.detached(priority: .userInitiated) {
+            let dict = try? PinyinDictionary(contentsOf: url)
+            await MainActor.run {
+                guard let dict else { return }
+                dict.boost = Self.boosts()
+                Self.dictionary = dict
+                self.dictionaryReady = true
+                if self.composer.isComposing { self.refreshCandidates() }
+            }
+        }
+    }
+
+    private func remember(_ text: String) {
+        var picks = Self.defaults.dictionary(forKey: Self.picksKey) as? [String: Int] ?? [:]
+        picks[text, default: 0] += 1
+        if picks.count > 3000 {
+            // Forget the least-used half.
+            let keep = picks.sorted { $0.value > $1.value }.prefix(1500)
+            picks = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        Self.defaults.set(picks, forKey: Self.picksKey)
+        Self.dictionary?.boost[text] = Self.weight(picks[text] ?? 0)
+    }
+
+    private static func boosts() -> [String: Float] {
+        let picks = defaults.dictionary(forKey: picksKey) as? [String: Int] ?? [:]
+        return picks.mapValues { weight($0) }
+    }
+
+    private static func weight(_ count: Int) -> Float { Float(log1p(Double(count))) * 3 }
+}

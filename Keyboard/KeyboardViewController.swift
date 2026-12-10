@@ -5,18 +5,32 @@ import UIKit
 final class KeyboardViewController: UIInputViewController {
     private var model: KeyboardModel!
     private var host: UIHostingController<KeyboardView>!
+    private var heightConstraint: NSLayoutConstraint?
+
+    /// Suggestion bar plus four rows of keys, like the system keyboard; shorter in landscape.
+    static func height(for traits: UITraitCollection) -> CGFloat {
+        traits.verticalSizeClass == .compact ? 200 : 264
+    }
+
+    override func loadView() {
+        // An input view that opts into the system's key clicks (Settings › Sounds › Keyboard Clicks).
+        let view = ClickingInputView(frame: .zero, inputViewStyle: .keyboard)
+        view.allowsSelfSizing = true
+        self.view = view
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         model = KeyboardModel(controller: self)
-        host = UIHostingController(rootView: KeyboardView(model: model))
+        host = UIHostingController(rootView: KeyboardView(model: model, typist: model.typist))
         host.view.backgroundColor = .clear
         addChild(host)
         view.addSubview(host.view)
         host.didMove(toParent: self)
         host.view.translatesAutoresizingMaskIntoConstraints = false
-        let height = host.view.heightAnchor.constraint(equalToConstant: 256)
+        let height = host.view.heightAnchor.constraint(equalToConstant: Self.height(for: traitCollection))
         height.priority = .defaultHigh + 1
+        heightConstraint = height
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -34,6 +48,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         model.refreshGlobe()
+        heightConstraint?.constant = Self.height(for: traitCollection)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -44,6 +59,7 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         model.refreshReturnKey()
+        model.typist.textDidChange()
     }
 
     /// Keyboards can't call UIApplication.open directly. The extension's own application
@@ -63,4 +79,8 @@ final class KeyboardViewController: UIInputViewController {
         }
         extensionContext?.open(url, completionHandler: nil)
     }
+}
+
+final class ClickingInputView: UIInputView, UIInputViewAudioFeedback {
+    var enableInputClicksWhenVisible: Bool { true }
 }
