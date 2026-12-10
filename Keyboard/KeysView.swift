@@ -613,9 +613,16 @@ private final class Balloon: UIView {
     func show(text: String, key: CGRect, in parent: UIView, color: UIColor?) {
         anchor = key
         let headW = key.width + 22
-        let headH = key.height + 10
-        let neck: CGFloat = 12
+        var headH = key.height + 10
+        var neck: CGFloat = 12
         let r: CGFloat = 10
+        // A keyboard can't draw above its own view, so over the top row squash the balloon into
+        // the room the suggestion bar leaves rather than lose its top.
+        let ceiling = -parent.convert(CGPoint.zero, to: nil).y
+        if key.minY - headH - neck < ceiling {
+            neck = 4
+            headH = max(key.minY - neck - ceiling, 30)
+        }
         // Keep the head on screen at the edges, as the system does for q and p.
         var headX = key.midX - headW / 2
         headX = min(max(headX, 1), parent.bounds.width - headW - 1)

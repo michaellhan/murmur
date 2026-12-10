@@ -72,12 +72,15 @@ private struct TopBar: View {
     }
 
     private var composition: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        // One line: the bar is only as tall as the system's suggestion bar.
+        HStack(spacing: 0) {
             Text(typist.compositionDisplay)
-                .font(.system(size: 13))
+                .font(.system(size: 15))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .fixedSize()
                 .padding(.leading, 8)
+                .padding(.trailing, 2)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(Array(typist.candidates.prefix(60).enumerated()), id: \.offset) { index, candidate in
@@ -115,7 +118,8 @@ private struct TopBar: View {
                 .font(.system(size: 16, weight: .semibold))
                 .rotationEffect(.degrees(typist.candidatesExpanded ? 180 : 0))
                 .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
+                .frame(width: 44)
+                .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -238,11 +242,13 @@ enum KeyStyle {
 
 /// Keyboard measurements, matched to the system keyboard.
 enum KeyMetrics {
-    // The system keyboard: 52 pt from its top edge to the first row of keys, four rows taking
-    // 204 pt, then the system's own globe strip.
-    static let barHeight: CGFloat = 46
-    static let keysTop: CGFloat = 6
-    static let keysBottom: CGFloat = 8
+    // Measured from screenshots in Messages (iOS 27): the system keyboard is 273 pt from its top
+    // edge to the globe strip. A custom keyboard's view gets 14 pt of the system's padding above
+    // it and 22 pt below, so 237 pt of view puts the edge where Apple's is. The bottom row can
+    // come no lower than the view's bottom, which leaves the rows 4 pt above Apple's.
+    static let keysTop: CGFloat = 2
+    static let keysBottom: CGFloat = 0
+    static let barHeight: CGFloat = 237 - 204.3 - keysTop - keysBottom
     static let total: CGFloat = barHeight + keysTop + 204.3 + keysBottom
 }
 
