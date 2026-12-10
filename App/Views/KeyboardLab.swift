@@ -360,6 +360,27 @@ private final class LabModel: ObservableObject {
         await tap("a")
         await check("sliding from 123 to a number types it and comes back", "5a")
 
+        f = down(centre("123"))
+        await pause(200)
+        await tap("5"); await tap("6")
+        up(f)
+        await pause(120)
+        await tap("a")
+        await check("holding 123 while typing numbers comes back on release", "56a")
+
+        f = down(centre("123"))
+        await pause(80)
+        let seven = down(centre("7"))
+        await pause(40)
+        up(f)
+        await pause(30)
+        up(seven)
+        await pause(120)
+        await tap("8")
+        await tap("abc")
+        await pause(120)
+        await check("a quick 123 tap that overlaps the next key stays on numbers", "78")
+
         finish()
     }
 

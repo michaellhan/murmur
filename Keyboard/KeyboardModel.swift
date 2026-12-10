@@ -50,6 +50,9 @@ final class KeyboardModel: ObservableObject {
 
     var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
     var inputController: UIInputViewController? { controller }
+    /// Typing numbers (counts and timings, never text) go in the shared folder, where they can
+    /// be read off the phone when the keyboard feels wrong.
+    var statsURL: URL? { store?.directory.appendingPathComponent("kbstats.json") }
 
     func appear() {
         guard let controller else { return }

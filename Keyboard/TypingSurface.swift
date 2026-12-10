@@ -30,6 +30,8 @@ struct TypingSurface: View {
     let returnIsAction: Bool
     let showsGlobe: Bool
     weak var controller: UIInputViewController?
+    /// Where the keys keep their typing numbers (the keyboard extension only).
+    var statsURL: URL?
 
     var body: some View {
         if typist.showsEmoji {
@@ -56,6 +58,7 @@ struct TypingSurface: View {
                                                shiftHeld: { typist.shiftHeld($0) }),
                              haptics: dictation.hasFullAccess,
                              topInset: KeyMetrics.keysTop + KeyMetrics.barOverlap,
+                             statsURL: statsURL,
                              controller: controller)
                         .padding(.top, KeyMetrics.barHeight - KeyMetrics.barOverlap)
                 }

@@ -21,7 +21,8 @@ struct KeyboardView: View {
                               returnLabel: model.returnLabel,
                               returnIsAction: model.returnIsAction,
                               showsGlobe: model.showsGlobe,
-                              controller: model.inputController)
+                              controller: model.inputController,
+                              statsURL: model.statsURL)
             }
         }
         .animation(.easeOut(duration: 0.15), value: model.isDictating)

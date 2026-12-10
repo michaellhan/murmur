@@ -81,6 +81,28 @@ final class TouchTargetsTests: XCTestCase {
         XCTAssertEqual(try! JSONDecoder().decode(TouchBias.self, from: data), bias)
     }
 
+    func testTypingStatsAddUp() {
+        var a = TypingStats()
+        a.letters = 10
+        a.deletedLetters = 2
+        a.noteDelivery(ms: 4, edge: true, viaRecognizer: true)
+        a.noteDelivery(ms: 120, edge: true, viaRecognizer: true)
+        a.noteDelivery(ms: 3, edge: false, viaRecognizer: false)
+        var total = TypingStats()
+        total.add(a)
+        total.add(a)
+        XCTAssertEqual(total.letters, 20)
+        XCTAssertEqual(total.deletedLetters, 4)
+        XCTAssertEqual(total.edge.count, 4)
+        XCTAssertEqual(total.edge.late, 2)
+        XCTAssertEqual(total.edge.maxMs, 120)
+        XCTAssertEqual(total.middle.count, 2)
+        XCTAssertEqual(total.viaRecognizer, 4)
+        XCTAssertEqual(total.viaView, 2)
+        let data = try! JSONEncoder().encode(total)
+        XCTAssertEqual(try! JSONDecoder().decode(TypingStats.self, from: data), total)
+    }
+
     func testEnglishPrior() {
         let prior = TouchTargets.english(prefix: "th", completions: ["the", "that", "this", "they", "there", "then"])
         XCTAssertGreaterThan(prior["e"]!, prior["r"]!)

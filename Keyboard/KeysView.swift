@@ -101,6 +101,11 @@ final class KeysView: UIView {
         var steered = false
         var dragging = false
         var moved = false
+        /// Crossed onto another key without travelling far enough to count as a slide.
+        var drifted = false
+        /// 123 / #+= held while another finger typed a key: letting go returns to the old layer.
+        var chorded = false
+        var downAt = CACurrentMediaTime()
         var holdTimer: Timer?
         var showingAlternates = false
     }
@@ -294,7 +299,13 @@ final class KeysView: UIView {
     // Each finger is known by an id (its UITouch, or a stand-in from the test page) and a point
     // in this view.
 
-    func began(_ touches: Set<UITouch>) {
+    func began(_ touches: Set<UITouch>, viaRecognizer: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        for touch in touches {
+            let x = touch.location(in: self).x
+            stats.noteDelivery(ms: (now - touch.timestamp) * 1000, edge: x < 24 || x > bounds.width - 24,
+                               viaRecognizer: viaRecognizer)
+        }
         touchBegan(touches.map { (ObjectIdentifier($0), $0.location(in: self)) })
     }
 
@@ -339,7 +350,11 @@ final class KeysView: UIView {
             // Rolling over: a new finger commits whatever another finger is on.
             for (id, t) in tracked {
                 guard let s = self.spec(t), s.kind != .delete, !t.showingAlternates else { continue }
-                if case .layer = t.origin, s.kind == spec.kind { continue }
+                if case .layer = t.origin, case .layer = s.kind {
+                    // 123 held down stays a modifier: hold it, tap a number, let go.
+                    if case .char = spec.kind { tracked[id]?.chorded = true }
+                    continue
+                }
                 // Shift held down stays a modifier; a finger steering the cursor keeps steering.
                 if case .shift = t.origin, s.kind == .shift { continue }
                 if s.kind == .space, t.dragging { continue }
@@ -357,6 +372,13 @@ final class KeysView: UIView {
             case .delete:
                 // The letter before a delete was probably a miss: don't learn aim from it.
                 pendingSample = nil
+                stats.deletes += 1
+                if let last = lastTyped {
+                    if last.letter { stats.deletedLetters += 1 } else { stats.deletedSpaces += 1 }
+                    if last.leaned { stats.leanedDeleted += 1 }
+                    if last.drifted { stats.driftedDeleted += 1 }
+                }
+                lastTyped = nil
                 events.key(.delete)
                 startDeleteRepeat()
             case .layer(let target) where target != .letters || labels.layer != .letters:
@@ -418,6 +440,10 @@ final class KeysView: UIView {
                 guard let (r, c) = key(at: aim(raw)), (r, c) != (t.drawnRow, t.drawnCol),
                       (r, c) != (t.row, t.col) else { return }
                 if !t.moved, hypot(raw.x - t.start.x, raw.y - t.start.y) < TouchTargets.slideThreshold(pitch: pitch.width) {
+                    if !t.drifted {
+                        t.drifted = true
+                        tracked[id] = t
+                    }
                     return
                 }
                 let next = rows[r][c]
@@ -488,7 +514,11 @@ final class KeysView: UIView {
             }
         case (.shift, .shift):
             events.shiftHeld(false)
-        case (.shift, _), (.layer, .layer):
+        case (.layer, .layer(let back)):
+            // Acted on touch-down. Held while a key was typed (not just two quick taps that
+            // overlapped), it was a modifier: go back to the layer it came from.
+            if t.chorded, CACurrentMediaTime() - t.downAt > 0.35 { events.key(.layer(back)) }
+        case (.shift, _):
             // Already acted on touch-down.
             break
         case (.char, .layer(let back)):
@@ -498,8 +528,52 @@ final class KeysView: UIView {
             // (ABC on a symbol layer lands here too: it acts on lift, not touch-down.)
             learnAim()
             noteAim(t, kind)
+            count(t, kind)
             events.key(kind)
         }
+    }
+
+    // MARK: Typing numbers (see `TypingStats`)
+
+    /// Where the keyboard extension keeps its typing numbers; nil on the app's test page.
+    var statsURL: URL?
+    private var stats = TypingStats()
+    private var lastTyped: (letter: Bool, leaned: Bool, drifted: Bool)?
+    private var unsavedKeys = 0
+
+    private func count(_ t: Tracked, _ kind: KeyKind) {
+        switch kind {
+        case .char(let s) where labels.layer == .letters && s.count == 1 && s.first!.isASCII && s.first!.isLetter:
+            let leaned = !t.moved && (t.row, t.col) != (t.drawnRow, t.drawnCol)
+            stats.letters += 1
+            if leaned { stats.leaned += 1 }
+            if t.drifted, !t.moved { stats.drifted += 1 }
+            lastTyped = (true, leaned, t.drifted && !t.moved)
+        case .space:
+            stats.spaces += 1
+            if abs(t.lastX - t.start.x) > 12 { stats.slidSpaces += 1 }
+            lastTyped = (false, false, false)
+        default:
+            lastTyped = nil
+        }
+        unsavedKeys += 1
+        if unsavedKeys >= 60 { saveStats() }
+    }
+
+    private func saveStats() {
+        unsavedKeys = 0
+        guard let url = statsURL, stats != TypingStats() else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var total = (try? decoder.decode(TypingStats.self, from: Data(contentsOf: url))) ?? TypingStats()
+        if total.since == nil { total.since = Date() }
+        total.add(stats)
+        total.aim = bias
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(total) { try? data.write(to: url, options: .atomic) }
+        stats = TypingStats()
     }
 
     // MARK: Learning this person's aim
@@ -540,7 +614,10 @@ final class KeysView: UIView {
 
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        if newWindow == nil { saveAim() }
+        if newWindow == nil {
+            saveAim()
+            saveStats()
+        }
     }
 
     // MARK: Space bar as a trackpad
@@ -575,7 +652,9 @@ final class KeysView: UIView {
                 case .shift: match = name == "shift"
                 case .delete: match = name == "delete"
                 case .ret: match = name == "return"
-                case .layer: match = name == "123"
+                case .layer(.numbers): match = name == "123"
+                case .layer(.letters): match = name == "abc"
+                case .layer(.symbols): match = name == "#+="
                 default: match = false
                 }
                 if match { return caps[r][c].frame }
@@ -1020,7 +1099,7 @@ final class TouchForwarder: UIGestureRecognizer {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         keys?.forwarderDelivers = true
-        keys?.began(touches)
+        keys?.began(touches, viaRecognizer: true)
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { keys?.moved(touches) }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { keys?.ended(touches) }
@@ -1036,6 +1115,7 @@ struct KeysGrid: UIViewRepresentable {
     let events: KeyEvents
     var haptics = false
     var topInset: CGFloat = 0
+    var statsURL: URL?
     weak var controller: UIInputViewController?
 
     func makeUIView(context: Context) -> KeysView {
@@ -1048,6 +1128,7 @@ struct KeysGrid: UIViewRepresentable {
         view.events = events
         view.haptics = haptics
         view.topInset = topInset
+        view.statsURL = statsURL
         view.inputController = controller
         view.update(rows: rows, labels: labels)
     }
