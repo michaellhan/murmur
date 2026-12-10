@@ -84,8 +84,8 @@ final class TouchTargetsTests: XCTestCase {
                 other.learn(offset: CGSize(width: -Double(step), height: Double(step)), leftHalf: false, pitch: pitch)
             }
         }
-        XCTAssertEqual(other.correction(leftHalf: false).width, -TouchBias.limit.width)
-        XCTAssertEqual(other.correction(leftHalf: false).height, TouchBias.limit.height)
+        XCTAssertEqual(other.correction(leftHalf: false).width, -TouchBias.halfLimit.width)
+        XCTAssertEqual(other.correction(leftHalf: false).height, TouchBias.halfLimit.height)
         // The space bar keeps its own height.
         for _ in 0..<200 { bias.learnBottom(dy: -6, pitch: pitch) }
         XCTAssertEqual(bias.bottomDrop, -6, accuracy: 0.6)
@@ -123,6 +123,11 @@ final class TouchTargetsTests: XCTestCase {
         // A tap far from every letter (on the space bar) takes the nearest key's.
         let far = bias.correction(at: CGPoint(x: 200, y: 200), letters: letters, midX: 201, pitch: pitch)
         XCTAssertEqual(far.height, low.height, accuracy: 4)
+        // A key whose taps land most of a key away is corrected in full, up to about half a key.
+        for _ in 0..<40 { bias.train(letter: "p", offset: CGSize(width: -19, height: 16), leftHalf: false) }
+        let wide = bias.correction(letter: "p", centre: CGPoint(x: 379, y: 30), midX: 201, pitch: 39)
+        XCTAssertEqual(wide.width, -18.5, accuracy: 0.6)
+        XCTAssertEqual(wide.height, 16, accuracy: 0.6)
         // Everyday typing keeps each key's average too, and it survives storage.
         bias.learn(offset: CGSize(width: 0, height: 9), leftHalf: true, pitch: pitch, letter: "e",
                    applied: CGSize(width: 0, height: 5))

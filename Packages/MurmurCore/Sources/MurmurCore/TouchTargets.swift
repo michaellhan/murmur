@@ -141,8 +141,12 @@ public struct TouchBias: Codable, Equatable, Sendable {
     static let priorWeight: Double = 12
     /// How many taps its half's average is worth against a key's own.
     static let keyPriorWeight: Double = 4
-    /// The most a tap is ever moved, across and down (pt).
-    public static let limit = CGSize(width: 9, height: 13)
+    /// The most a thumb's own average may move a tap, across and down (pt).
+    public static let halfLimit = CGSize(width: 9, height: 13)
+    /// The most a tap is ever moved once a key's own average is counted in: about half a key.
+    /// (Practice on the phone, 2026-12-10, measured this user's p taps 19 pt left of its middle
+    /// and the top row up to 16 pt low; a tighter limit left those taps on the neighbour's edge.)
+    public static let limit = CGSize(width: 19, height: 22)
     /// How far a key's own average reaches towards its neighbours, in key pitches.
     static let reach: CGFloat = 0.4
 
@@ -157,7 +161,7 @@ public struct TouchBias: Codable, Equatable, Sendable {
         practised = try c.decodeIfPresent(Double.self, forKey: .practised) ?? 0
     }
 
-    private static func clamp(_ size: CGSize) -> CGSize {
+    private static func clamp(_ size: CGSize, to limit: CGSize = limit) -> CGSize {
         CGSize(width: max(-limit.width, min(limit.width, size.width)),
                height: max(-limit.height, min(limit.height, size.height)))
     }
@@ -166,7 +170,7 @@ public struct TouchBias: Codable, Equatable, Sendable {
         let total = side.count + priorWeight
         let dx = side.dx * side.count / total
         let dy = (side.dy * side.count + usualDrop * priorWeight) / total
-        return clamp(CGSize(width: dx, height: dy))
+        return clamp(CGSize(width: dx, height: dy), to: halfLimit)
     }
 
     /// What to subtract from a tap on that half before matching it to a key: the whole measured
