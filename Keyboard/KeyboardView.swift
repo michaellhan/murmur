@@ -2,90 +2,155 @@ import MurmurCore
 import SwiftUI
 import UIKit
 
+/// Three bands, top to bottom: the lyric strip (takes whatever height is left, so there is
+/// never dead space), the mic row, and one row of keys sized like the system keyboard's.
 struct KeyboardView: View {
     @ObservedObject var model: KeyboardModel
 
     var body: some View {
-        VStack(spacing: 8) {
-            preview
-            HStack(alignment: .center) {
-                Button(action: model.cycleLanguage) {
-                    Text(model.languageMode.shortLabel)
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 56, height: 36)
-                        .background(KeyStyle.secondaryKey, in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(.primary)
-                }
-                .disabled(!model.hasFullAccess)
-                .accessibilityLabel("Language: \(model.languageMode.rawValue)")
-
-                Spacer()
-                MicButton(phase: model.displayPhase, enabled: model.hasFullAccess, action: model.micTapped)
-                Spacer()
-
-                Button(action: model.cancelTapped) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 56, height: 36)
-                        .background(KeyStyle.secondaryKey, in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(.primary)
-                }
-                .opacity(model.displayPhase == .recording ? 1 : 0)
-                .disabled(model.displayPhase != .recording)
-                .accessibilityLabel("Cancel dictation")
-            }
-            .padding(.horizontal, 6)
-
-            HStack(spacing: 6) {
-                if model.showsGlobe {
-                    GlobeKey(controller: model.inputController)
-                        .frame(width: 44, height: 44)
-                        .background(KeyStyle.secondaryKey, in: RoundedRectangle(cornerRadius: 6))
-                }
-                Key(label: "space", style: KeyStyle.primaryKey, action: model.space)
-                RepeatingDeleteKey(action: model.deleteBackward)
-                    .frame(width: 64)
-                Key(label: model.returnLabel, style: KeyStyle.secondaryKey, action: model.returnKey)
-                    .frame(width: 88)
-            }
-            .frame(height: 44)
+        VStack(spacing: 0) {
+            LyricStrip(model: model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            controls
+                .frame(height: 84)
+            keys
+                .frame(height: KeyStyle.keyHeight)
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 8)
+        .padding(.horizontal, KeyStyle.edge)
+        .padding(.top, 10)
         .padding(.bottom, 4)
     }
 
-    /// Lyric fill: settled words in cobalt, words Whisper may still change in grey.
-    private var previewText: Text {
-        let live = (model.displayPhase == .recording || model.displayPhase == .finishing) && !model.partialText.isEmpty
-        guard live else { return Text(model.statusText).foregroundStyle(.secondary) }
-        let (settled, open) = LyricSplit.split(model.partialText, stable: model.partialStable)
-        return Text(settled).foregroundStyle(KeyStyle.cobalt) + Text(open).foregroundStyle(KeyStyle.lyric)
+    private var controls: some View {
+        HStack {
+            Pill(action: model.cycleLanguage) {
+                Text(model.languageMode.shortLabel)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+            }
+            .disabled(!model.hasFullAccess)
+            .opacity(model.hasFullAccess ? 1 : 0.4)
+            .accessibilityLabel("Language: \(model.languageMode.rawValue)")
+
+            Spacer()
+            MicButton(phase: model.displayPhase, enabled: model.hasFullAccess, action: model.micTapped)
+            Spacer()
+
+            // Always laid out, so the mic stays centred; only visible while recording.
+            Pill(action: model.cancelTapped) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+            }
+            .opacity(model.displayPhase == .recording ? 1 : 0)
+            .disabled(model.displayPhase != .recording)
+            .accessibilityLabel("Cancel dictation")
+            .accessibilityHidden(model.displayPhase != .recording)
+        }
+        .animation(.easeOut(duration: 0.15), value: model.displayPhase)
     }
 
-    private var preview: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                previewText
-                    .font(.system(size: 17, weight: .semibold, design: .rounded))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .id("text")
+    private var keys: some View {
+        HStack(spacing: KeyStyle.gap) {
+            if model.showsGlobe {
+                GlobeKey(controller: model.inputController)
+                    .frame(width: 46)
+                    .background(KeyStyle.secondaryKey, in: KeyStyle.keyShape)
             }
-            .onChange(of: model.partialText) { _, _ in proxy.scrollTo("text", anchor: .bottom) }
+            Key(style: KeyStyle.primaryKey, action: model.space) {
+                Text("space")
+            }
+            .accessibilityLabel("Space")
+            RepeatingDeleteKey(action: model.deleteBackward)
+                .frame(width: 64)
+            Key(style: model.returnIsAction ? KeyStyle.cobalt : KeyStyle.secondaryKey,
+                foreground: model.returnIsAction ? .white : .primary,
+                action: model.returnKey) {
+                Text(model.returnLabel)
+            }
+            .frame(width: 92)
         }
-        .frame(height: 64)
-        .background(KeyStyle.preview, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// Live words in large rounded type, settled in cobalt and still-changing in grey, fading out
+/// at the top as they scroll. With nothing to show it holds one short centred hint.
+private struct LyricStrip: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        if let text = model.liveText {
+            lyrics(text)
+        } else {
+            hintView
+        }
+    }
+
+    private func lyrics(_ text: String) -> some View {
+        let (settled, open) = LyricSplit.split(text, stable: model.partialStable)
+        return GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    // At least as tall as the strip and bottom-aligned, so a short line sits just
+                    // above the mic and a long one grows upward into the fade.
+                    (Text(settled).foregroundStyle(KeyStyle.cobalt) + Text(open).foregroundStyle(KeyStyle.lyric))
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .bottomLeading)
+                        .id("text")
+                }
+                .scrollIndicators(.hidden)
+                .hidingSystemScrollEdgeEffect()
+                .onAppear { proxy.scrollTo("text", anchor: .bottom) }
+                .onChange(of: text) { _, _ in proxy.scrollTo("text", anchor: .bottom) }
+            }
+        }
+        .mask(
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.25)],
+                           startPoint: .top, endPoint: .bottom)
+        )
+    }
+
+    private var hintView: some View {
+        let hint = model.hint
+        return VStack(spacing: 4) {
+            Text(hint.title)
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .foregroundStyle(.primary)
+            if let detail = hint.detail {
+                Text(detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .lineLimit(2)
+        .minimumScaleFactor(0.85)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private extension View {
+    /// iOS 26+ blurs scroll content under a scroll view's edges; inside a keyboard that reads
+    /// as smeared text. The strip does its own fade instead.
+    @ViewBuilder func hidingSystemScrollEdgeEffect() -> some View {
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectHidden(true, for: .all)
+        } else {
+            self
+        }
     }
 }
 
 enum KeyStyle {
+    static let keyHeight: CGFloat = 46
+    static let gap: CGFloat = 6
+    static let edge: CGFloat = 6
+    static let keyShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
     static let cobalt = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1) : UIColor(red: 0.169, green: 0.294, blue: 1, alpha: 1) })
     static let lyric = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.55, green: 0.57, blue: 0.62, alpha: 1) : UIColor(red: 0.45, green: 0.47, blue: 0.52, alpha: 1) })
     static let primaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.42, alpha: 1) : .white })
     static let secondaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.28, alpha: 1) : UIColor(red: 0.67, green: 0.70, blue: 0.74, alpha: 1) })
-    static let preview = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.18, alpha: 1) : UIColor(white: 1, alpha: 0.7) })
 }
 
 private struct MicButton: View {
@@ -98,13 +163,12 @@ private struct MicButton: View {
             ZStack {
                 Circle()
                     .fill(fill)
-                    .frame(width: 76, height: 76)
-                    .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+                    .frame(width: 70, height: 70)
                 if phase == .finishing {
                     ProgressView().tint(.white)
                 } else {
                     Image(systemName: phase == .recording ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 30, weight: .semibold))
+                        .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
                         .symbolEffect(.pulse, isActive: phase == .recording)
                 }
@@ -124,23 +188,53 @@ private struct MicButton: View {
     }
 }
 
-private struct Key: View {
-    let label: String
+private struct Key<Label: View>: View {
     let style: Color
+    var foreground: Color = .primary
     let action: () -> Void
+    @ViewBuilder let label: Label
 
     var body: some View {
         Button {
             UIDevice.current.playInputClick()
             action()
         } label: {
-            Text(label)
+            label
                 .font(.system(size: 16))
+                .foregroundStyle(foreground)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(style, in: RoundedRectangle(cornerRadius: 6))
-                .foregroundStyle(.primary)
+                .background(style, in: KeyStyle.keyShape)
+                .contentShape(KeyStyle.keyShape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KeyPress())
+    }
+}
+
+/// Small capsule beside the mic. Plain style, so the label never picks up the tint colour.
+private struct Pill<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: Label
+
+    var body: some View {
+        Button {
+            UIDevice.current.playInputClick()
+            action()
+        } label: {
+            label
+                .foregroundStyle(.primary)
+                .frame(width: 58, height: 36)
+                .background(KeyStyle.secondaryKey, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(KeyPress())
+    }
+}
+
+/// Darkens a key while it is held, the way system keys respond.
+private struct KeyPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .brightness(configuration.isPressed ? -0.1 : 0)
     }
 }
 
@@ -154,8 +248,9 @@ private struct RepeatingDeleteKey: View {
         Image(systemName: pressed ? "delete.left.fill" : "delete.left")
             .font(.system(size: 18))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(KeyStyle.secondaryKey, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
+            .foregroundStyle(.primary)
+            .background(pressed ? KeyStyle.primaryKey : KeyStyle.secondaryKey, in: KeyStyle.keyShape)
+            .contentShape(KeyStyle.keyShape)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in

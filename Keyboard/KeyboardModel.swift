@@ -177,20 +177,30 @@ final class KeyboardModel: ObservableObject {
         }
     }
 
-    var statusText: String {
+    /// What the strip says when there are no live words to show: one short line, plus an
+    /// optional smaller one for the how-to.
+    var hint: (title: String, detail: String?) {
         if !hasFullAccess {
-            return "Turn on Allow Full Access: Settings › General › Keyboard › Keyboards › Murmur."
+            return ("Turn on Allow Full Access", "Settings › General › Keyboard › Keyboards › Murmur")
         }
         switch displayPhase {
         case .recording:
-            if let message, partialText.isEmpty { return message }
-            return partialText.isEmpty ? "Listening…" : partialText
+            return (message ?? "Listening…", nil)
         case .finishing:
-            return message ?? (partialText.isEmpty ? "Finishing…" : partialText)
+            return (message ?? "Finishing…", nil)
         case .live:
-            return "Tap the mic and talk."
+            return ("Tap to talk", nil)
         case .idle:
-            return "Tap the mic. Murmur opens for a second; tap ◀ to come back."
+            return ("Tap to talk", "Murmur opens for a moment. Tap ◀ to come back.")
         }
     }
+
+    /// Words to show in the strip, if there are any yet.
+    var liveText: String? {
+        let live = displayPhase == .recording || displayPhase == .finishing
+        return live && !partialText.isEmpty ? partialText : nil
+    }
+
+    /// Action returns (search, send, go…) get the accent color, as on the system keyboard.
+    var returnIsAction: Bool { returnLabel != "return" }
 }
