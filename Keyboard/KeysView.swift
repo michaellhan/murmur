@@ -915,6 +915,11 @@ final class KeyCap: UIView {
             }
             // Apple's 123 is larger than its other function labels (measured 18 pt).
             label.font = .systemFont(ofSize: 18)
+            if target == .symbols {
+                // Its #+= is much smaller and spaced out (measured: 7.7 pt tall, 23.7 pt wide).
+                label.attributedText = NSAttributedString(string: "#+=", attributes: [
+                    .font: UIFont.systemFont(ofSize: 11, weight: .medium), .kern: 1.3])
+            }
         case .mode:
             // Both scripts on the key at one visual size (a Chinese character reads larger than
             // Latin capitals at the same point size), the active one solid, the other dimmed.
@@ -972,6 +977,37 @@ final class KeyCap: UIView {
         return image.withRenderingMode(.alwaysTemplate)
     }()
 
+    /// The dark-mode emoji key: the same grinning face, solid, with the eyes and mouth cut out.
+    static let emojiGlyphSolid: UIImage = {
+        let s: CGFloat = 19
+        let image = UIGraphicsImageRenderer(size: CGSize(width: s, height: s)).image { context in
+            let cg = context.cgContext
+            UIColor.black.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 0.1, y: 0.1, width: s - 0.2, height: s - 0.2)).fill()
+            let mouth = UIBezierPath()
+            mouth.move(to: CGPoint(x: 3.0, y: 10.0))
+            mouth.addQuadCurve(to: CGPoint(x: 15.8, y: 10.0), controlPoint: CGPoint(x: 9.4, y: 11.0))
+            mouth.addCurve(to: CGPoint(x: 9.4, y: 15.9), controlPoint1: CGPoint(x: 15.4, y: 13.5), controlPoint2: CGPoint(x: 12.6, y: 15.9))
+            mouth.addCurve(to: CGPoint(x: 3.0, y: 10.0), controlPoint1: CGPoint(x: 6.2, y: 15.9), controlPoint2: CGPoint(x: 3.4, y: 13.5))
+            mouth.close()
+            cg.saveGState()
+            cg.setBlendMode(.clear)
+            UIBezierPath(ovalIn: CGRect(x: 5.27, y: 6.15, width: 2.54, height: 2.54)).fill()
+            UIBezierPath(ovalIn: CGRect(x: 10.98, y: 6.15, width: 2.54, height: 2.54)).fill()
+            mouth.fill()
+            cg.restoreGState()
+            // The teeth: a curved band across the top of the mouth.
+            let teeth = UIBezierPath()
+            teeth.move(to: CGPoint(x: 4.3, y: 11.1))
+            teeth.addQuadCurve(to: CGPoint(x: 14.5, y: 11.1), controlPoint: CGPoint(x: 9.4, y: 12.0))
+            teeth.addLine(to: CGPoint(x: 14.0, y: 12.5))
+            teeth.addQuadCurve(to: CGPoint(x: 4.8, y: 12.5), controlPoint: CGPoint(x: 9.4, y: 13.5))
+            teeth.close()
+            teeth.fill()
+        }
+        return image.withRenderingMode(.alwaysTemplate)
+    }()
+
     static func cobalt(for traits: UITraitCollection) -> UIColor {
         traits.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1)
             : UIColor(red: 0.169, green: 0.294, blue: 1, alpha: 1)
@@ -981,6 +1017,8 @@ final class KeyCap: UIView {
         let dark = traitCollection.userInterfaceStyle == .dark
         let letter = KeyColors.letter(dark)
         let function = KeyColors.function(dark)
+        // Apple's emoji key is an outlined face in light mode and a solid one in dark.
+        if kind == .emoji { icon.image = dark ? Self.emojiGlyphSolid : Self.emojiGlyph }
         // iOS 26: every key, function keys included, is the same flat colour; held keys darken.
         switch tone {
         case .letter, .function:
@@ -999,10 +1037,11 @@ final class KeyCap: UIView {
 
 enum KeyColors {
     // Sampled from the system keyboard in sRGB (UIColor(white:) renders lighter than its value).
-    static func letter(_ dark: Bool) -> UIColor { dark ? UIColor(red: 0.332, green: 0.332, blue: 0.332, alpha: 1) : .white }
+    // Dark re-measured on iOS 27 (2026-12-10): Apple's keys are 68/255 on a 32/255 backdrop.
+    static func letter(_ dark: Bool) -> UIColor { dark ? UIColor(red: 0.267, green: 0.267, blue: 0.267, alpha: 1) : .white }
     /// Pressed keys.
     static func function(_ dark: Bool) -> UIColor {
-        dark ? UIColor(red: 0.235, green: 0.235, blue: 0.235, alpha: 1) : UIColor(red: 0.80, green: 0.81, blue: 0.84, alpha: 1)
+        dark ? UIColor(red: 0.19, green: 0.19, blue: 0.19, alpha: 1) : UIColor(red: 0.80, green: 0.81, blue: 0.84, alpha: 1)
     }
 }
 

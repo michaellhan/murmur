@@ -9,6 +9,8 @@ import UIKit
 ///
 /// `-kbType "helo wrold "` types a script through the real key handling: letters, space, `<`
 /// delete, `\n` return, `~` 中/EN, `%` emoji panel, `+` all candidates, `#` 123, `$` #+=.
+/// `-demoLight YES` / `-demoDark YES` force the appearance; `-kbRefType numbers` opens Apple's
+/// keyboard on its numbers layer.
 /// `-kbBottom N` sets the height of the system strip under the keys (globe and mic).
 /// `-kbBench YES` times typing (English, then pinyin) through the real key handling: for each
 /// key, how long the main thread stays busy, redraw included. Results go on screen and to
@@ -43,9 +45,9 @@ struct KeyboardLab: View {
                               returnLabel: "return", returnIsAction: false, showsGlobe: false, controller: nil)
                     .frame(height: KeyMetrics.total)
                     .background(Color(UIColor { $0.userInterfaceStyle == .dark
-                            ? UIColor(red: 0.162, green: 0.162, blue: 0.162, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) }))
+                            ? UIColor(red: 0.125, green: 0.125, blue: 0.125, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) }))
                 Color(UIColor { $0.userInterfaceStyle == .dark
-                        ? UIColor(red: 0.162, green: 0.162, blue: 0.162, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) })
+                        ? UIColor(red: 0.125, green: 0.125, blue: 0.125, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) })
                     .frame(height: CGFloat(UserDefaults.standard.double(forKey: "kbBottom").nonZero ?? 75))
             }
         }
@@ -54,7 +56,8 @@ struct KeyboardLab: View {
         .overlay(alignment: .topLeading) {
             Color(red: 1, green: 0, blue: 1).frame(width: 6, height: 6).ignoresSafeArea()
         }
-        .preferredColorScheme(UserDefaults.standard.bool(forKey: "demoLight") ? .light : nil)
+        .preferredColorScheme(UserDefaults.standard.bool(forKey: "demoLight") ? .light
+                              : (UserDefaults.standard.bool(forKey: "demoDark") ? .dark : nil))
         .task {
             if variant == "kb", UserDefaults.standard.bool(forKey: "kbBench") {
                 await lab.bench()
@@ -88,6 +91,8 @@ private struct FocusedSecureField: UIViewRepresentable {
         let field = AutoFocusField()
         field.placeholder = "Keyboard"
         field.borderStyle = .roundedRect
+        // `-kbRefType numbers` opens Apple's keyboard on its numbers layer.
+        if UserDefaults.standard.string(forKey: "kbRefType") == "numbers" { field.keyboardType = .numbersAndPunctuation }
         return field
     }
 

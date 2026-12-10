@@ -90,7 +90,7 @@ private struct TopBar: View {
                     SuggestionRow(typist: typist, bar: bar)
                     // Apple's bar sets an end icon off with a divider, like its slots.
                     Rectangle()
-                        .fill(Color.secondary.opacity(0.25))
+                        .fill(KeyStyle.barDivider)
                         .frame(width: 1, height: 24)
                         .padding(.trailing, 5)
                 } else {
@@ -198,7 +198,7 @@ private struct SuggestionRow: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 if index > 0 {
                     Rectangle()
-                        .fill(Color.secondary.opacity(0.25))
+                        .fill(KeyStyle.barDivider)
                         .frame(width: 1, height: 24)
                 }
                 Button {
@@ -207,7 +207,7 @@ private struct SuggestionRow: View {
                 } label: {
                     Text(item.kind == .literal && hasCorrection ? "\u{201C}\(item.text)\u{201D}" : item.text)
                         .font(.system(size: 17))
-                        .foregroundStyle(item.kind == .correction ? Color.primary : Color.primary.opacity(0.67))
+                        .foregroundStyle(item.kind == .correction ? Color.primary : KeyStyle.suggestionText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .padding(.horizontal, 6)
@@ -263,7 +263,13 @@ enum KeyStyle {
     static let keyShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
     static let cobalt = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1) : UIColor(red: 0.169, green: 0.294, blue: 1, alpha: 1) })
     static let lyric = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.55, green: 0.57, blue: 0.62, alpha: 1) : UIColor(red: 0.45, green: 0.47, blue: 0.52, alpha: 1) })
-    static let primaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.332, green: 0.332, blue: 0.332, alpha: 1) : .white })
+    static let primaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.267, green: 0.267, blue: 0.267, alpha: 1) : .white })
+    // The suggestion bar's dividers and words, measured against Apple's in each appearance
+    // (dark, on the 32/255 backdrop: dividers 49/255, words 162/255).
+    static let barDivider = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(white: 1, alpha: 0.076) : UIColor(red: 0.235, green: 0.235, blue: 0.263, alpha: 0.15) })
+    static let suggestionText = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(white: 1, alpha: 0.583) : UIColor(white: 0, alpha: 0.67) })
     static let secondaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.28, alpha: 1) : UIColor(red: 0.67, green: 0.70, blue: 0.74, alpha: 1) })
 }
 
