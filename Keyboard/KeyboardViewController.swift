@@ -24,6 +24,8 @@ final class KeyboardViewController: UIInputViewController {
         model = KeyboardModel(controller: self)
         host = UIHostingController(rootView: KeyboardView(model: model, typist: model.typist))
         host.view.backgroundColor = .clear
+        host.view.clipsToBounds = false
+        view.clipsToBounds = false
         addChild(host)
         view.addSubview(host.view)
         host.didMove(toParent: self)

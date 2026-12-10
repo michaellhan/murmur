@@ -40,6 +40,7 @@ struct TypingSurface: View {
                              controller: controller)
                         .padding(.top, KeyMetrics.keysTop)
                         .padding(.bottom, KeyMetrics.keysBottom)
+                        .offset(y: KeyMetrics.overhang)
                 }
             }
         }
@@ -242,14 +243,16 @@ enum KeyStyle {
 
 /// Keyboard measurements, matched to the system keyboard.
 enum KeyMetrics {
-    // Measured from screenshots in Messages (iOS 27): the system keyboard is 273 pt from its top
-    // edge to the globe strip. A custom keyboard's view gets 14 pt of the system's padding above
-    // it and 22 pt below, so 237 pt of view puts the edge where Apple's is. The bottom row can
-    // come no lower than the view's bottom, which leaves the rows 4 pt above Apple's.
-    static let keysTop: CGFloat = 2
+    // Measured on device against the system keyboard in the same text field (iOS 27, 402-pt
+    // phone): a 252 pt view puts the keyboard's top edge level with Apple's (the system adds
+    // ~22 pt below it before the globe strip). Keys can't hang below the view (iOS clips them),
+    // so they're 1 pt shorter than Apple's: the top row lines up exactly and the bottom row sits
+    // 4 pt high.
+    static let barHeight: CGFloat = 45.7
+    static let keysTop: CGFloat = 6
     static let keysBottom: CGFloat = 0
-    static let barHeight: CGFloat = 237 - 204.3 - keysTop - keysBottom
-    static let total: CGFloat = barHeight + keysTop + 204.3 + keysBottom
+    static let overhang: CGFloat = 0
+    static let total: CGFloat = 252
 }
 
 /// Darkens a key while it is held, the way system keys respond.
