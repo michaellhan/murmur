@@ -81,13 +81,20 @@ private struct TopBar: View {
             } else {
                 if !bar.suggestions.isEmpty {
                     SuggestionRow(typist: typist, bar: bar)
+                    // Apple's bar sets an end icon off with a divider, like its slots.
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.25))
+                        .frame(width: 1, height: 24)
+                        .padding(.trailing, 5)
                 } else {
                     idle
                 }
                 micButton
             }
         }
-        .padding(.horizontal, 4)
+        // Apple's end icons sit 18 pt in from the edge, its divider 42 pt.
+        .padding(.leading, 4)
+        .padding(.trailing, bar.isComposing ? 4 : 0)
     }
 
     private var composition: some View {
@@ -130,7 +137,7 @@ private struct TopBar: View {
             Image(systemName: "mic.fill")
                 .font(.system(size: 19, weight: .medium))
                 .foregroundStyle(dictation.hasFullAccess ? KeyStyle.cobalt : Color.secondary.opacity(0.5))
-                .frame(width: 44)
+                .frame(width: 36)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
         }
@@ -193,7 +200,7 @@ private struct SuggestionRow: View {
                 } label: {
                     Text(item.kind == .literal && hasCorrection ? "\u{201C}\(item.text)\u{201D}" : item.text)
                         .font(.system(size: 17))
-                        .foregroundStyle(item.kind == .correction ? Color.primary : Color.primary.opacity(0.72))
+                        .foregroundStyle(item.kind == .correction ? Color.primary : Color.primary.opacity(0.67))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .padding(.horizontal, 6)
