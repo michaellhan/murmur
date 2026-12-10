@@ -5,50 +5,85 @@ import UIKit
 struct KeyLabels: Equatable {
     var shift: ShiftState
     var mode: TypingMode
+    var layer: KeyLayer
     var returnLabel: String
+    var micEnabled: Bool
 }
 
 /// Touch events the key grid reports.
 struct KeyEvents {
-    /// A key was committed: on lift for most keys, on touch-down for shift and delete.
+    /// A key was committed: on lift for most keys, on touch-down for shift, delete and layers.
     var key: (KeyKind) -> Void
     /// The space bar was dragged; move the cursor this many characters.
     var moveCursor: (Int) -> Void
+    /// Delete held long enough to go word by word.
+    var deleteWord: () -> Void
+}
+
+/// Geometry of the key grid, measured against the system keyboard.
+enum GridMetrics {
+    // Measured from the iOS 26 system keyboard on a 402-pt-wide iPhone (3x screenshots):
+    // keys 33.5 × 42.3 pt, 6 pt apart, rows 54 pt apart, 6.7 pt side margins.
+    /// Left and right margin.
+    static let edge: CGFloat = 6.67
+    /// Space between keys in a row.
+    static let gap: CGFloat = 6
+    /// Space between rows (portrait; landscape uses `rowGapCompact`).
+    static let rowGap: CGFloat = 11.67
+    static let rowGapCompact: CGFloat = 6
+    static let corner: CGFloat = 8
+    static let letterFont: CGFloat = 25.5
+    static let symbolFont: CGFloat = 22
+    static let functionFont: CGFloat = 16
 }
 
 /// The key grid, in UIKit so typing works like the system keyboard: several fingers at once
 /// (a new touch commits the previous key), taps in the gaps go to the nearest key, a letter can
-/// be corrected by sliding before lifting, and dragging the space bar moves the cursor.
+/// be corrected by sliding before lifting, holding a letter offers accents, sliding off shift or
+/// 123 onto a key types it, holding delete speeds up to whole words, and dragging the space bar
+/// moves the cursor.
 final class KeysView: UIView {
-    var events = KeyEvents(key: { _ in }, moveCursor: { _ in })
+    var events = KeyEvents(key: { _ in }, moveCursor: { _ in }, deleteWord: {})
+    var haptics = false
     weak var inputController: UIInputViewController?
 
     private var rows: [[KeySpec]] = []
-    private var labels = KeyLabels(shift: .off, mode: .english, returnLabel: "return")
+    private var labels = KeyLabels(shift: .off, mode: .english, layer: .letters, returnLabel: "return", micEnabled: true)
     private var caps: [[KeyCap]] = []
-    private var globeButton: UIButton?
-    private let callout = Callout()
+    private let balloon = Balloon()
+    private let alternates = AlternatesPopup()
+    private let feedback = UIImpactFeedbackGenerator(style: .light)
+
+    private enum Origin {
+        case normal
+        /// Started on shift: lifting over a letter types it.
+        case shift
+        /// Started on 123 / ABC / #+=: lifting over a key types it, then goes back.
+        case layer(back: KeyLayer)
+    }
 
     private struct Tracked {
         var row: Int
         var col: Int
         var startX: CGFloat
+        var origin: Origin = .normal
         var cursorSteps = 0
         var dragging = false
+        var moved = false
+        var holdTimer: Timer?
+        var showingAlternates = false
     }
     private var tracked: [ObjectIdentifier: Tracked] = [:]
     private var deleteTimer: Timer?
-
-    static let edge: CGFloat = 3
-    static let gap: CGFloat = 6
+    private var deleteCount = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         clipsToBounds = false
         backgroundColor = .clear
-        callout.isHidden = true
-        callout.isUserInteractionEnabled = false
+        balloon.isHidden = true
+        alternates.isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -67,8 +102,10 @@ final class KeysView: UIView {
     }
 
     private func rebuild() {
-        subviews.forEach { $0.removeFromSuperview() }
-        globeButton = nil
+        // Keep touches that are still down (a layer key switches the layout under the finger).
+        let keepTracking = tracked
+        caps.flatMap { $0 }.forEach { $0.removeFromSuperview() }
+        subviews.filter { $0 is UIButton }.forEach { $0.removeFromSuperview() }
         caps = rows.map { row in
             row.map { spec in
                 let cap = KeyCap()
@@ -88,13 +125,17 @@ final class KeysView: UIView {
                                      for: .allTouchEvents)
                 }
                 caps[r][c].addSubview(button)
-                globeButton = button
             }
         }
-        addSubview(callout)
-        tracked.removeAll()
-        stopDeleteRepeat()
+        addSubview(balloon)
+        addSubview(alternates)
+        balloon.isHidden = true
+        tracked = keepTracking.filter { _, t in
+            if case .layer = t.origin { return true }
+            return false
+        }
         setNeedsLayout()
+        layoutIfNeeded()
     }
 
     // MARK: Layout
@@ -102,9 +143,9 @@ final class KeysView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !rows.isEmpty else { return }
-        let width = bounds.width - Self.edge * 2
-        let unit = (width + Self.gap) / 10   // one letter key plus its gap
-        let rowGap: CGFloat = bounds.height > 170 ? 11 : 6
+        let width = bounds.width - GridMetrics.edge * 2
+        let unit = (width + GridMetrics.gap) / 10   // one letter key plus its gap
+        let rowGap = bounds.height > 170 ? GridMetrics.rowGap : GridMetrics.rowGapCompact
         let rowHeight = (bounds.height - rowGap * CGFloat(rows.count - 1)) / CGFloat(rows.count)
 
         for (r, row) in rows.enumerated() {
@@ -115,7 +156,7 @@ final class KeysView: UIView {
             let hasFlex = row.contains { $0.width == .flex }
             let flexUnits = hasFlex ? max(1, 10 - fixed) : 0
             let used = fixed + flexUnits
-            var x = Self.edge + (10 - used) / 2 * unit
+            var x = GridMetrics.edge + (10 - used) / 2 * unit
             let y = CGFloat(r) * (rowHeight + rowGap)
             for (c, spec) in row.enumerated() {
                 let units: CGFloat
@@ -123,8 +164,8 @@ final class KeysView: UIView {
                 case .units(let u): units = u
                 case .flex: units = flexUnits
                 }
-                let w = units * unit - Self.gap
-                caps[r][c].frame = CGRect(x: x, y: y, width: max(0, w), height: rowHeight).integral
+                let w = units * unit - GridMetrics.gap
+                caps[r][c].frame = CGRect(x: x, y: y, width: max(0, w), height: rowHeight)
                 caps[r][c].subviews.compactMap { $0 as? UIButton }.forEach { $0.frame = caps[r][c].bounds }
                 x += units * unit
             }
@@ -133,14 +174,14 @@ final class KeysView: UIView {
 
     // MARK: Hit testing
 
-    /// The key for a point: the row whose band holds it, then the key whose frame (widened by
-    /// half a gap) holds it, else the nearest key in that row.
+    /// The key for a point: the row whose band holds it, then the key whose frame holds it or,
+    /// failing that, the nearest key in that row (so taps in gaps and margins still land).
     private func key(at point: CGPoint) -> (row: Int, col: Int)? {
-        guard !rows.isEmpty else { return nil }
+        guard !rows.isEmpty, caps.count == rows.count else { return nil }
         var row = rows.count - 1
         for r in 0..<rows.count {
             let frame = caps[r].first(where: { !$0.isHidden })?.frame ?? .zero
-            if point.y < frame.maxY + Self.gap { row = r; break }
+            if point.y < frame.maxY + GridMetrics.rowGap / 2 { row = r; break }
         }
         var best: (col: Int, distance: CGFloat)?
         for (c, cap) in caps[row].enumerated() where !rows[row][c].isSpacer {
@@ -151,7 +192,10 @@ final class KeysView: UIView {
         return best.map { (row, $0.col) }
     }
 
-    private func spec(_ t: Tracked) -> KeySpec { rows[t.row][t.col] }
+    private func spec(_ t: Tracked) -> KeySpec? {
+        guard t.row < rows.count, t.col < rows[t.row].count else { return nil }
+        return rows[t.row][t.col]
+    }
 
     // MARK: Touches
 
@@ -160,55 +204,92 @@ final class KeysView: UIView {
             guard let (r, c) = key(at: touch.location(in: self)) else { continue }
             let spec = rows[r][c]
             if spec.kind == .globe { continue }
-            // Rolling over: a new finger commits whatever the other finger is on.
-            for (id, t) in tracked where !isRepeating(t) {
+            // Rolling over: a new finger commits whatever another finger is on.
+            for (id, t) in tracked {
+                guard let s = self.spec(t), s.kind != .delete, !t.showingAlternates else { continue }
+                if case .layer = t.origin, s.kind == spec.kind { continue }
                 commit(t)
                 tracked[id] = nil
             }
             UIDevice.current.playInputClick()
+            if haptics { feedback.impactOccurred(intensity: 0.7) }
+            let x = touch.location(in: self).x
+            var t = Tracked(row: r, col: c, startX: x)
             switch spec.kind {
             case .shift:
                 events.key(.shift)
+                t.origin = .shift
             case .delete:
                 events.key(.delete)
                 startDeleteRepeat()
-                tracked[ObjectIdentifier(touch)] = Tracked(row: r, col: c, startX: touch.location(in: self).x)
-                setPressed(r, c, true)
+            case .layer(let target) where target != .letters || labels.layer != .letters:
+                let back = labels.layer
+                events.key(.layer(target))
+                t.origin = .layer(back: back)
+                // The layout changed under the finger; it now rests on the key in the same place.
+                if let (nr, nc) = key(at: touch.location(in: self)) { t.row = nr; t.col = nc }
+            case .char:
+                scheduleAlternates(for: ObjectIdentifier(touch))
             default:
-                tracked[ObjectIdentifier(touch)] = Tracked(row: r, col: c, startX: touch.location(in: self).x)
-                setPressed(r, c, true)
+                break
+            }
+            tracked[ObjectIdentifier(touch)] = t
+            setPressed(t.row, t.col, true)
+            if case .char = spec.kind, let id = Optional(ObjectIdentifier(touch)) {
+                tracked[id]?.holdTimer = pendingHoldTimer
+                pendingHoldTimer = nil
             }
         }
+        feedback.prepare()
     }
+
+    private var pendingHoldTimer: Timer?
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let id = ObjectIdentifier(touch)
-            guard var t = tracked[id] else { continue }
+            guard var t = tracked[id], let current = spec(t) else { continue }
             let point = touch.location(in: self)
-            switch spec(t).kind {
+            if t.showingAlternates {
+                alternates.select(at: convert(point, to: alternates))
+                continue
+            }
+            switch current.kind {
             case .space:
                 let dx = point.x - t.startX
                 if !t.dragging, abs(dx) > 12 { t.dragging = true }
                 if t.dragging {
-                    let steps = Int(dx / 9)
+                    let steps = Int(dx / 8)
                     if steps != t.cursorSteps {
                         events.moveCursor(steps - t.cursorSteps)
                         t.cursorSteps = steps
                     }
                 }
                 tracked[id] = t
-            case .char:
-                // Slide to a neighbouring letter before lifting.
-                if let (r, c) = key(at: point), case .char = rows[r][c].kind, (r, c) != (t.row, t.col) {
-                    setPressed(t.row, t.col, false)
-                    t.row = r
-                    t.col = c
-                    setPressed(r, c, true)
-                    tracked[id] = t
-                }
-            default:
+            case .delete:
                 break
+            default:
+                // Slide onto another key: for letters (fixing a miss), and from shift or a layer key.
+                guard let (r, c) = key(at: point), (r, c) != (t.row, t.col) else { continue }
+                let next = rows[r][c]
+                let canSlide: Bool
+                switch t.origin {
+                case .normal:
+                    if case .char = current.kind, case .char = next.kind { canSlide = true } else { canSlide = false }
+                case .shift, .layer:
+                    if case .char = next.kind { canSlide = true } else { canSlide = false }
+                }
+                guard canSlide else { continue }
+                t.holdTimer?.invalidate()
+                setPressed(t.row, t.col, false)
+                t.row = r
+                t.col = c
+                t.moved = true
+                tracked[id] = t
+                setPressed(r, c, true)
+                scheduleAlternates(for: id)
+                tracked[id]?.holdTimer = pendingHoldTimer
+                pendingHoldTimer = nil
             }
         }
     }
@@ -227,51 +308,140 @@ final class KeysView: UIView {
             let id = ObjectIdentifier(touch)
             guard let t = tracked[id] else { continue }
             tracked[id] = nil
+            t.holdTimer?.invalidate()
             setPressed(t.row, t.col, false)
-            if spec(t).kind == .delete { stopDeleteRepeat() }
+            alternates.isHidden = true
+            if spec(t)?.kind == .delete { stopDeleteRepeat() }
         }
     }
-
-    private func isRepeating(_ t: Tracked) -> Bool { spec(t).kind == .delete }
 
     private func commit(_ t: Tracked) {
-        guard t.row < rows.count, t.col < rows[t.row].count else { return }
+        t.holdTimer?.invalidate()
         setPressed(t.row, t.col, false)
-        let kind = spec(t).kind
-        switch kind {
-        case .delete:
+        if t.showingAlternates {
+            if let choice = alternates.selected { events.key(.char(choice)) }
+            alternates.isHidden = true
+            return
+        }
+        guard let kind = spec(t)?.kind else { return }
+        switch (kind, t.origin) {
+        case (.delete, _):
             stopDeleteRepeat()
-        case .space where t.dragging:
+        case (.space, _) where t.dragging:
             break
-        default:
+        case (.shift, _), (.layer, .layer):
+            // Already acted on touch-down.
+            break
+        case (.char, .layer(let back)):
             events.key(kind)
+            events.key(.layer(back))
+        default:
+            if case .layer = kind {
+                // ABC on a symbol layer acts on lift (it wasn't handled on touch-down).
+                events.key(kind)
+            } else {
+                events.key(kind)
+            }
         }
     }
+
+    // MARK: Long press for accents
+
+    private func scheduleAlternates(for id: ObjectIdentifier) {
+        pendingHoldTimer = Timer.scheduledTimer(withTimeInterval: 0.42, repeats: false) { [weak self] _ in
+            self?.showAlternates(for: id)
+        }
+    }
+
+    private func showAlternates(for id: ObjectIdentifier) {
+        guard var t = tracked[id], let spec = spec(t), case .char(let base) = spec.kind else { return }
+        let options = Alternates.options(for: base, mode: labels.mode, layer: labels.layer)
+        guard !options.isEmpty else { return }
+        let upper = labels.shift != .off && labels.layer == .letters
+        let shown = options.map { upper ? $0.uppercased() : $0 }
+        balloon.isHidden = true
+        alternates.show(options: shown, over: caps[t.row][t.col].frame, in: self)
+        t.showingAlternates = true
+        tracked[id] = t
+        if haptics { feedback.impactOccurred(intensity: 0.5) }
+    }
+
+    // MARK: Delete
 
     private func startDeleteRepeat() {
         stopDeleteRepeat()
         deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
-            self?.deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: true) { _ in
-                self?.events.key(.delete)
-            }
+            self?.repeatDelete()
+        }
+    }
+
+    /// Letters every 0.085 s, then after about 1.7 s, whole words every 0.25 s.
+    private func repeatDelete() {
+        deleteCount += 1
+        if deleteCount > 15 {
+            events.deleteWord()
+            deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in self?.repeatDelete() }
+        } else {
+            events.key(.delete)
+            deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: false) { [weak self] _ in self?.repeatDelete() }
         }
     }
 
     private func stopDeleteRepeat() {
         deleteTimer?.invalidate()
         deleteTimer = nil
+        deleteCount = 0
     }
 
     private func setPressed(_ r: Int, _ c: Int, _ pressed: Bool) {
         guard r < caps.count, c < caps[r].count else { return }
         let cap = caps[r][c]
-        cap.pressed = pressed
-        if case .char(let s) = rows[r][c].kind, pressed {
-            callout.show(text: cap.displayText ?? s, over: cap.frame, in: self)
-        } else if case .char = rows[r][c].kind, !pressed, callout.anchor == cap.frame {
-            callout.isHidden = true
+        if case .char(let s) = rows[r][c].kind {
+            // Letters keep their colour and pop up a balloon instead, as on the system keyboard.
+            if pressed {
+                balloon.show(text: cap.displayText ?? s, key: cap.frame, in: self, color: cap.backgroundColor)
+                cap.alpha = 0
+            } else {
+                cap.alpha = 1
+                if balloon.anchor == cap.frame { balloon.isHidden = true }
+            }
+        } else {
+            cap.pressed = pressed
         }
     }
+}
+
+/// Accented and related characters offered on a long press.
+enum Alternates {
+    static func options(for key: String, mode: TypingMode, layer: KeyLayer) -> [String] {
+        if layer == .letters, mode == .pinyin { return [] }
+        return table[key] ?? []
+    }
+
+    private static let table: [String: [String]] = [
+        "a": ["à", "á", "â", "ä", "æ", "ã", "å", "ā"],
+        "c": ["ç", "ć", "č"],
+        "e": ["è", "é", "ê", "ë", "ē", "ė", "ę"],
+        "i": ["î", "ï", "í", "ī", "į", "ì"],
+        "l": ["ł"],
+        "n": ["ñ", "ń"],
+        "o": ["ô", "ö", "ò", "ó", "œ", "ø", "ō", "õ"],
+        "s": ["ß", "ś", "š"],
+        "u": ["û", "ü", "ù", "ú", "ū"],
+        "y": ["ÿ"],
+        "z": ["ž", "ź", "ż"],
+        "0": ["°"],
+        "-": ["–", "—", "•"],
+        "/": ["\\"],
+        "$": ["₽", "¥", "€", "¢", "£", "₩"],
+        "&": ["§"],
+        "\"": ["„", "“", "”", "«", "»"],
+        ".": ["…"],
+        "?": ["¿"],
+        "!": ["¡"],
+        "'": ["‘", "’", "`"],
+        "%": ["‰"],
+    ]
 }
 
 /// One key: a rounded cap with a hairline shadow, a text or symbol label.
@@ -279,23 +449,19 @@ private final class KeyCap: UIView {
     private let label = UILabel()
     private let icon = UIImageView()
     private var tone: KeyTone = .letter
+    private var kind: KeyKind = .spacer
     private(set) var displayText: String?
 
     var pressed = false { didSet { applyColors() } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.cornerRadius = 8.5
+        layer.cornerRadius = GridMetrics.corner
         layer.cornerCurve = .continuous
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOffset = CGSize(width: 0, height: 1)
-        layer.shadowRadius = 0
-        layer.shadowOpacity = 0.3
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.6
         icon.contentMode = .center
-        icon.tintColor = .label
         addSubview(label)
         addSubview(icon)
     }
@@ -305,6 +471,10 @@ private final class KeyCap: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         label.frame = bounds.insetBy(dx: 2, dy: 0)
+        // Lowercase letters sit a touch high in their box; nudge them to the optical centre.
+        if case .char(let s) = kind, s.count == 1, s.first!.isLowercase {
+            label.frame = label.frame.offsetBy(dx: 0, dy: -1.5)
+        }
         icon.frame = bounds
     }
 
@@ -315,18 +485,20 @@ private final class KeyCap: UIView {
 
     func configure(_ spec: KeySpec, _ labels: KeyLabels) {
         tone = spec.tone
+        kind = spec.kind
         label.text = nil
         label.attributedText = nil
         icon.image = nil
+        icon.tintColor = .label
         displayText = nil
-        let symbol = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+        let symbol = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
         switch spec.kind {
         case .char(let s):
-            let shown = labels.shift == .off || s.count > 1 ? s : s.uppercased()
+            let shown = labels.shift == .off || labels.layer != .letters ? s : s.uppercased()
             displayText = shown
             label.text = shown
-            let isLetter = s.count == 1 && s.first!.isLetter && s.first!.isASCII
-            label.font = .systemFont(ofSize: isLetter ? 23 : 21, weight: .regular)
+            let isLetter = s.count == 1 && s.first!.isLetter
+            label.font = .systemFont(ofSize: isLetter ? GridMetrics.letterFont : GridMetrics.symbolFont, weight: .regular)
         case .shift:
             let name: String
             switch labels.shift {
@@ -339,68 +511,97 @@ private final class KeyCap: UIView {
             icon.image = UIImage(systemName: "delete.left", withConfiguration: symbol)
         case .globe:
             icon.image = UIImage(systemName: "globe", withConfiguration: symbol)
+        case .emoji:
+            icon.image = UIImage(systemName: "face.smiling", withConfiguration: symbol)
+        case .mic:
+            icon.image = UIImage(systemName: "mic.fill", withConfiguration: symbol)
+            icon.tintColor = labels.micEnabled ? KeyCap.cobalt(for: traitCollection) : .tertiaryLabel
         case .layer(let target):
-            label.text = target == .letters ? (labels.mode == .pinyin ? "拼音" : "ABC") : (target == .numbers ? "123" : "#+=")
-            label.font = .systemFont(ofSize: 16)
+            switch target {
+            case .letters: label.text = labels.mode == .pinyin ? "拼音" : "ABC"
+            case .numbers: label.text = "123"
+            case .symbols: label.text = "#+="
+            }
+            label.font = .systemFont(ofSize: GridMetrics.functionFont)
         case .mode:
             // Both scripts on the key, the active one solid.
             let on = UIColor.label, off = UIColor.secondaryLabel
-            let font = UIFont.systemFont(ofSize: 17, weight: .medium)
-            let small = UIFont.systemFont(ofSize: 13, weight: .regular)
+            let big = UIFont.systemFont(ofSize: 16, weight: .medium)
+            let small = UIFont.systemFont(ofSize: 12, weight: .regular)
             let text = NSMutableAttributedString()
-            text.append(NSAttributedString(string: "中", attributes: [.font: labels.mode == .pinyin ? font : small,
+            text.append(NSAttributedString(string: "中", attributes: [.font: labels.mode == .pinyin ? big : small,
                                                                      .foregroundColor: labels.mode == .pinyin ? on : off]))
             text.append(NSAttributedString(string: "/", attributes: [.font: small, .foregroundColor: off]))
-            text.append(NSAttributedString(string: "EN", attributes: [.font: labels.mode == .english ? font : small,
+            text.append(NSAttributedString(string: "EN", attributes: [.font: labels.mode == .english ? big : small,
                                                                       .foregroundColor: labels.mode == .english ? on : off]))
             label.attributedText = text
         case .space:
-            label.text = labels.mode == .pinyin ? "空格" : "space"
-            label.font = .systemFont(ofSize: 16)
+            // The system keyboard leaves its space bar blank in English.
+            label.text = labels.mode == .pinyin ? "空格" : nil
+            label.font = .systemFont(ofSize: GridMetrics.functionFont)
         case .ret:
-            label.text = labels.returnLabel
-            label.font = .systemFont(ofSize: 16)
+            if labels.returnLabel == "return" {
+                icon.image = UIImage(systemName: "return.left", withConfiguration: symbol)
+            } else {
+                label.text = labels.returnLabel
+                label.font = .systemFont(ofSize: GridMetrics.functionFont, weight: .medium)
+            }
         case .spacer:
             break
         }
         applyColors()
+        setNeedsLayout()
+    }
+
+    static func cobalt(for traits: UITraitCollection) -> UIColor {
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1)
+            : UIColor(red: 0.169, green: 0.294, blue: 1, alpha: 1)
     }
 
     private func applyColors() {
         let dark = traitCollection.userInterfaceStyle == .dark
-        let letter = dark ? UIColor(white: 0.42, alpha: 1) : .white
-        let function = dark ? UIColor(white: 0.28, alpha: 1) : UIColor(red: 0.67, green: 0.70, blue: 0.74, alpha: 1)
-        let cobalt = dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1) : UIColor(red: 0.169, green: 0.294, blue: 1, alpha: 1)
+        let letter = KeyColors.letter(dark)
+        let function = KeyColors.function(dark)
+        // iOS 26: every key, function keys included, is the same flat colour; held keys darken.
         switch tone {
-        case .letter:
+        case .letter, .function:
             backgroundColor = pressed ? function : letter
             label.textColor = .label
-        case .function:
-            backgroundColor = pressed ? letter : function
-            label.textColor = .label
+            icon.tintColor = kind == .mic ? icon.tintColor : .label
         case .action:
+            let cobalt = KeyCap.cobalt(for: traitCollection)
             backgroundColor = pressed ? cobalt.withAlphaComponent(0.75) : cobalt
             label.textColor = .white
+            icon.tintColor = .white
         }
-        layer.shadowOpacity = dark ? 0.5 : 0.3
     }
 }
 
-/// The enlarged letter shown above a pressed key.
-private final class Callout: UIView {
+enum KeyColors {
+    static func letter(_ dark: Bool) -> UIColor { dark ? UIColor(white: 0.40, alpha: 1) : .white }
+    /// Pressed keys.
+    static func function(_ dark: Bool) -> UIColor {
+        dark ? UIColor(white: 0.27, alpha: 1) : UIColor(red: 0.80, green: 0.81, blue: 0.84, alpha: 1)
+    }
+}
+
+/// The system keyboard's key pop-up: a wider head above the key, joined to it by a neck, with
+/// the letter drawn large in the head.
+private final class Balloon: UIView {
+    private let shape = CAShapeLayer()
     private let label = UILabel()
     private(set) var anchor: CGRect = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.cornerRadius = 10
-        layer.cornerCurve = .continuous
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.25
-        layer.shadowRadius = 3
-        layer.shadowOffset = CGSize(width: 0, height: 1)
+        isUserInteractionEnabled = false
+        layer.addSublayer(shape)
+        shape.shadowColor = UIColor.black.cgColor
+        shape.shadowOpacity = 0.3
+        shape.shadowRadius = 2
+        shape.shadowOffset = CGSize(width: 0, height: 1)
         label.textAlignment = .center
-        label.font = .systemFont(ofSize: 34)
+        label.font = .systemFont(ofSize: 36, weight: .regular)
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.5
         addSubview(label)
@@ -408,20 +609,114 @@ private final class Callout: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(text: String, over key: CGRect, in parent: UIView) {
+    func show(text: String, key: CGRect, in parent: UIView, color: UIColor?) {
         anchor = key
-        let dark = traitCollection.userInterfaceStyle == .dark
-        backgroundColor = dark ? UIColor(white: 0.42, alpha: 1) : .white
+        let headW = key.width + 22
+        let headH = key.height + 10
+        let neck: CGFloat = 12
+        let r: CGFloat = 10
+        // Keep the head on screen at the edges, as the system does for q and p.
+        var headX = key.midX - headW / 2
+        headX = min(max(headX, 1), parent.bounds.width - headW - 1)
+        let top = key.minY - headH - neck
+        let bounds = CGRect(x: min(headX, key.minX), y: top,
+                            width: max(headX + headW, key.maxX) - min(headX, key.minX), height: key.maxY - top)
+        frame = bounds
+
+        // Draw in local coordinates.
+        let head = CGRect(x: headX - bounds.minX, y: 0, width: headW, height: headH)
+        let k = CGRect(x: key.minX - bounds.minX, y: key.minY - bounds.minY, width: key.width, height: key.height)
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: head.minX + r, y: head.minY))
+        path.addLine(to: CGPoint(x: head.maxX - r, y: head.minY))
+        path.addQuadCurve(to: CGPoint(x: head.maxX, y: head.minY + r), controlPoint: CGPoint(x: head.maxX, y: head.minY))
+        path.addLine(to: CGPoint(x: head.maxX, y: head.maxY - r))
+        path.addCurve(to: CGPoint(x: k.maxX, y: k.minY + 4),
+                      controlPoint1: CGPoint(x: head.maxX, y: head.maxY + neck * 0.3),
+                      controlPoint2: CGPoint(x: k.maxX, y: k.minY - neck * 0.4))
+        path.addLine(to: CGPoint(x: k.maxX, y: k.maxY - 8.5))
+        path.addQuadCurve(to: CGPoint(x: k.maxX - 8.5, y: k.maxY), controlPoint: CGPoint(x: k.maxX, y: k.maxY))
+        path.addLine(to: CGPoint(x: k.minX + 8.5, y: k.maxY))
+        path.addQuadCurve(to: CGPoint(x: k.minX, y: k.maxY - 8.5), controlPoint: CGPoint(x: k.minX, y: k.maxY))
+        path.addLine(to: CGPoint(x: k.minX, y: k.minY + 4))
+        path.addCurve(to: CGPoint(x: head.minX, y: head.maxY - r),
+                      controlPoint1: CGPoint(x: k.minX, y: k.minY - neck * 0.4),
+                      controlPoint2: CGPoint(x: head.minX, y: head.maxY + neck * 0.3))
+        path.addLine(to: CGPoint(x: head.minX, y: head.minY + r))
+        path.addQuadCurve(to: CGPoint(x: head.minX + r, y: head.minY), controlPoint: CGPoint(x: head.minX, y: head.minY))
+        path.close()
+
+        shape.frame = self.bounds
+        shape.path = path.cgPath
+        shape.shadowPath = path.cgPath
+        shape.fillColor = (color ?? .white).cgColor
         label.textColor = .label
         label.text = text
-        let w = key.width + 18
-        let h = key.height * 1.15
-        var x = key.midX - w / 2
-        x = min(max(x, 0), parent.bounds.width - w)
-        frame = CGRect(x: x, y: key.minY - h - 4, width: w, height: h)
-        label.frame = bounds.insetBy(dx: 4, dy: 2)
+        label.frame = head.insetBy(dx: 4, dy: 4)
         parent.bringSubviewToFront(self)
         isHidden = false
+    }
+}
+
+/// The row of accents offered by a long press; the finger slides to choose.
+private final class AlternatesPopup: UIView {
+    private var labels: [UILabel] = []
+    private var options: [String] = []
+    private(set) var selectedIndex: Int?
+    var selected: String? { selectedIndex.map { options[$0] } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.3
+        layer.shadowRadius = 3
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(options: [String], over key: CGRect, in parent: UIView) {
+        self.options = options
+        labels.forEach { $0.removeFromSuperview() }
+        let cell = max(key.width, 30)
+        let w = cell * CGFloat(options.count) + 8
+        let h = key.height + 8
+        var x = key.minX - 4
+        if x + w > parent.bounds.width - 2 { x = key.maxX + 4 - w }
+        x = max(2, x)
+        frame = CGRect(x: x, y: key.minY - h - 6, width: w, height: h)
+        backgroundColor = KeyColors.letter(traitCollection.userInterfaceStyle == .dark)
+        labels = options.enumerated().map { i, s in
+            let l = UILabel(frame: CGRect(x: 4 + CGFloat(i) * cell, y: 4, width: cell, height: h - 8))
+            l.text = s
+            l.textAlignment = .center
+            l.font = .systemFont(ofSize: 24)
+            l.layer.cornerRadius = 7
+            l.layer.masksToBounds = true
+            addSubview(l)
+            return l
+        }
+        // Start on the accent nearest the key, as the system does.
+        let local = parent.convert(CGPoint(x: key.midX, y: key.midY), to: self)
+        select(at: CGPoint(x: local.x, y: bounds.midY))
+        parent.bringSubviewToFront(self)
+        isHidden = false
+    }
+
+    func select(at point: CGPoint) {
+        guard !labels.isEmpty else { return }
+        let cell = labels[0].bounds.width
+        let i = Int((point.x - 4) / cell)
+        let index = min(max(i, 0), labels.count - 1)
+        selectedIndex = index
+        let cobalt = KeyCap.cobalt(for: traitCollection)
+        for (j, l) in labels.enumerated() {
+            l.backgroundColor = j == index ? cobalt : .clear
+            l.textColor = j == index ? .white : .label
+        }
     }
 }
 
@@ -430,6 +725,7 @@ struct KeysGrid: UIViewRepresentable {
     let rows: [[KeySpec]]
     let labels: KeyLabels
     let events: KeyEvents
+    var haptics = false
     weak var controller: UIInputViewController?
 
     func makeUIView(context: Context) -> KeysView {
@@ -440,6 +736,7 @@ struct KeysGrid: UIViewRepresentable {
 
     func updateUIView(_ view: KeysView, context: Context) {
         view.events = events
+        view.haptics = haptics
         view.inputController = controller
         view.update(rows: rows, labels: labels)
     }

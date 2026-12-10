@@ -1,0 +1,255 @@
+import MurmurCore
+import SwiftUI
+import UIKit
+
+/// What the typing surface needs to know about dictation.
+struct DictationInfo {
+    var hasFullAccess: Bool
+    var languageLabel: String
+    var message: String?
+    var cycleLanguage: () -> Void
+}
+
+/// The typing keyboard: a suggestion bar over the keys, or the emoji panel, or every pinyin
+/// candidate. Shared by the keyboard extension and the app's keyboard test page.
+struct TypingSurface: View {
+    @ObservedObject var typist: Typist
+    let dictation: DictationInfo
+    let returnLabel: String
+    let returnIsAction: Bool
+    let showsGlobe: Bool
+    weak var controller: UIInputViewController?
+
+    var body: some View {
+        if typist.showsEmoji {
+            EmojiPanel(typist: typist)
+        } else {
+            VStack(spacing: 0) {
+                TopBar(typist: typist, dictation: dictation)
+                    .frame(height: KeyMetrics.barHeight)
+                if typist.candidatesExpanded {
+                    CandidateGrid(typist: typist)
+                } else {
+                    KeysGrid(rows: KeyLayout.rows(layoutInput),
+                             labels: KeyLabels(shift: typist.shift, mode: typist.mode, layer: typist.layer,
+                                               returnLabel: returnLabel, micEnabled: dictation.hasFullAccess),
+                             events: KeyEvents(key: { typist.key($0) },
+                                               moveCursor: { typist.moveCursor($0) },
+                                               deleteWord: { typist.deleteWord() }),
+                             haptics: dictation.hasFullAccess,
+                             controller: controller)
+                        .padding(.top, KeyMetrics.keysTop)
+                        .padding(.bottom, KeyMetrics.keysBottom)
+                }
+            }
+        }
+    }
+
+    private var layoutInput: KeyboardLayoutInput {
+        KeyboardLayoutInput(mode: typist.mode, layer: typist.layer, keyboardType: typist.keyboardType,
+                            showsGlobe: showsGlobe, returnIsAction: returnIsAction)
+    }
+}
+
+/// Composing pinyin: the pinyin and its candidates. Typing English: up to three suggestions.
+/// Otherwise: the dictation language (Murmur's mic is the bottom-right key).
+private struct TopBar: View {
+    @ObservedObject var typist: Typist
+    let dictation: DictationInfo
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if typist.composer.isComposing {
+                composition
+                expandButton
+            } else if !typist.suggestions.isEmpty {
+                SuggestionRow(typist: typist)
+            } else {
+                idle
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var composition: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(typist.compositionDisplay)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.leading, 8)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(Array(typist.candidates.prefix(60).enumerated()), id: \.offset) { index, candidate in
+                        Button {
+                            UIDevice.current.playInputClick()
+                            typist.pick(candidate)
+                        } label: {
+                            Text(candidate.text)
+                                .font(.system(size: 20, weight: index == 0 ? .semibold : .regular))
+                                .foregroundStyle(index == 0 ? KeyStyle.cobalt : .primary)
+                                .padding(.horizontal, 10)
+                                .frame(maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if typist.candidates.isEmpty {
+                        Text(typist.dictionaryReady ? " " : "…")
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .id(typist.composer.pending + typist.composer.pickedText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var expandButton: some View {
+        Button {
+            typist.candidatesExpanded.toggle()
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 16, weight: .semibold))
+                .rotationEffect(.degrees(typist.candidatesExpanded ? 180 : 0))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(typist.candidatesExpanded ? "Fewer candidates" : "More candidates")
+    }
+
+    private var idle: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            if dictation.hasFullAccess {
+                if let message = dictation.message {
+                    Text(message)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Button(action: dictation.cycleLanguage) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "mic.fill").font(.system(size: 11))
+                        Text(dictation.languageLabel)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(KeyPress())
+                .accessibilityLabel("Dictation language: \(dictation.languageLabel)")
+            } else {
+                Text("Allow Full Access to dictate")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .padding(.trailing, 6)
+    }
+}
+
+/// Up to three English suggestions in equal slots. A correction that space will apply sits in a
+/// tinted slot; the word as typed shows in quotes beside it.
+private struct SuggestionRow: View {
+    @ObservedObject var typist: Typist
+
+    var body: some View {
+        let items = typist.suggestions
+        let hasCorrection = items.contains { $0.kind == .correction }
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.25))
+                        .frame(width: 1, height: 24)
+                }
+                Button {
+                    UIDevice.current.playInputClick()
+                    typist.pick(item)
+                } label: {
+                    Text(item.kind == .literal && hasCorrection ? "\u{201C}\(item.text)\u{201D}" : item.text)
+                        .font(.system(size: 17))
+                        .foregroundStyle(item.kind == .correction ? Color.primary : Color.primary.opacity(0.72))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(item.kind == .correction ? KeyStyle.primaryKey : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Every candidate in a grid, in place of the keys.
+private struct CandidateGrid: View {
+    @ObservedObject var typist: Typist
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 0)], spacing: 0) {
+                ForEach(Array(typist.candidates.enumerated()), id: \.offset) { index, candidate in
+                    Button {
+                        UIDevice.current.playInputClick()
+                        typist.pick(candidate)
+                    } label: {
+                        Text(candidate.text)
+                            .font(.system(size: 20, weight: index == 0 ? .semibold : .regular))
+                            .foregroundStyle(index == 0 ? KeyStyle.cobalt : .primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+enum KeyStyle {
+    static let keyHeight: CGFloat = 46
+    static let gap: CGFloat = 6
+    static let edge: CGFloat = 6
+    static let keyShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+    static let cobalt = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.51, blue: 1, alpha: 1) : UIColor(red: 0.169, green: 0.294, blue: 1, alpha: 1) })
+    static let lyric = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.55, green: 0.57, blue: 0.62, alpha: 1) : UIColor(red: 0.45, green: 0.47, blue: 0.52, alpha: 1) })
+    static let primaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.42, alpha: 1) : .white })
+    static let secondaryKey = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.28, alpha: 1) : UIColor(red: 0.67, green: 0.70, blue: 0.74, alpha: 1) })
+}
+
+/// Keyboard measurements, matched to the system keyboard.
+enum KeyMetrics {
+    // The system keyboard: 52 pt from its top edge to the first row of keys, four rows taking
+    // 204 pt, then the system's own globe strip.
+    static let barHeight: CGFloat = 46
+    static let keysTop: CGFloat = 6
+    static let keysBottom: CGFloat = 8
+    static let total: CGFloat = barHeight + keysTop + 204.3 + keysBottom
+}
+
+/// Darkens a key while it is held, the way system keys respond.
+struct KeyPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .brightness(configuration.isPressed ? -0.1 : 0)
+    }
+}

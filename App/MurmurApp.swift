@@ -3,18 +3,33 @@ import SwiftUI
 @main
 struct MurmurApp: App {
     @StateObject private var engine = DictationEngine()
+    #if DEBUG
+    @UIApplicationDelegateAdaptor(LabAppDelegate.self) private var labDelegate
+    #endif
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environmentObject(engine)
-                .onOpenURL { engine.handleURL($0) }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { engine.refreshKeyboardPing() }
-                    // Once you've gone back to the other app, drop the "go back" banner.
-                    if phase == .background { engine.launchedFromKeyboard = false }
-                }
+            #if DEBUG
+            if let demo = UserDefaults.standard.string(forKey: "demo"), demo.hasPrefix("kb") {
+                KeyboardLab(variant: demo)
+            } else {
+                main
+            }
+            #else
+            main
+            #endif
         }
+    }
+
+    private var main: some View {
+        ContentView()
+            .environmentObject(engine)
+            .onOpenURL { engine.handleURL($0) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { engine.refreshKeyboardPing() }
+                // Once you've gone back to the other app, drop the "go back" banner.
+                if phase == .background { engine.launchedFromKeyboard = false }
+            }
     }
 }

@@ -23,13 +23,16 @@ final class KeyboardModel: ObservableObject {
     /// True once this keyboard has started, watched or stopped a dictation: its final text
     /// belongs in this text field, however long the model took (first run can take minutes).
     private var awaitingFinal = false
+    /// Press return after inserting the final text (stop and send).
+    private var sendOnFinal = false
 
     let typist: Typist
 
     init(controller: KeyboardViewController) {
         self.controller = controller
-        typist = Typist(controller: controller)
+        typist = Typist(target: ProxyTarget(controller: controller), lexiconFrom: controller)
         typist.onModeChange = { [weak self] mode in self?.typingModeChanged(mode) }
+        typist.onMic = { [weak self] in self?.micTapped() }
     }
 
     /// Dictation follows 中/EN, unless it is on Auto (which already handles both).
@@ -121,8 +124,12 @@ final class KeyboardModel: ObservableObject {
 
         if let final = state.final, final.id != lastHandledFinal {
             lastHandledFinal = final.id
-            if awaitingFinal { insert(final.text) }
+            if awaitingFinal {
+                insert(final.text)
+                if sendOnFinal { proxy?.insertText("\n") }
+            }
             awaitingFinal = false
+            sendOnFinal = false
             pending = nil
         }
     }
@@ -131,6 +138,7 @@ final class KeyboardModel: ObservableObject {
 
     func micTapped() {
         guard let store else { return }
+        sendOnFinal = false
         UIDevice.current.playInputClick()
         switch MicButtonPolicy.action(for: store.state) {
         case .openApp:
@@ -145,6 +153,16 @@ final class KeyboardModel: ObservableObject {
     func cancelTapped() {
         send(.cancel)
         awaitingFinal = false
+        sendOnFinal = false
+    }
+
+    /// Stop, insert the words, then press return: sends in apps where return sends.
+    func stopAndSend() {
+        guard store != nil, displayPhase == .recording else { return }
+        UIDevice.current.playInputClick()
+        send(.stop)
+        awaitingFinal = true
+        sendOnFinal = true
     }
 
     private func send(_ command: Command) {

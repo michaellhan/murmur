@@ -21,11 +21,14 @@ final class Typist: ObservableObject {
     @Published private(set) var composer = PinyinComposer()
     @Published var candidatesExpanded = false
     @Published private(set) var dictionaryReady = false
+    @Published var showsEmoji = false
 
     /// Called when the person switches between 中 and EN.
     var onModeChange: ((TypingMode) -> Void)?
+    /// The mic key.
+    var onMic: (() -> Void)?
 
-    private weak var controller: UIInputViewController?
+    private let target: TextTarget
     private let checker = UITextChecker()
     private var lexicon: [String: String] = [:]
     private var lastShiftTap = Date.distantPast
@@ -38,10 +41,10 @@ final class Typist: ObservableObject {
     private static let defaults = UserDefaults.standard
     private static let picksKey = "pinyinPicks"
 
-    init(controller: UIInputViewController) {
-        self.controller = controller
+    init(target: TextTarget, lexiconFrom controller: UIInputViewController?) {
+        self.target = target
         mode = TypingMode(rawValue: Self.defaults.string(forKey: "typingMode") ?? "") ?? .english
-        controller.requestSupplementaryLexicon { [weak self] lex in
+        controller?.requestSupplementaryLexicon { [weak self] lex in
             var map: [String: String] = [:]
             for entry in lex.entries where entry.userInput != entry.documentText {
                 map[entry.userInput.lowercased()] = entry.documentText
@@ -51,7 +54,7 @@ final class Typist: ObservableObject {
         if mode == .pinyin { loadDictionary() }
     }
 
-    private var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
+    private var proxy: TextTarget? { target }
     var language: String {
         let preferred = UITextChecker.availableLanguages.first { $0.hasPrefix("en") }
         return UITextChecker.availableLanguages.contains("en_US") ? "en_US" : (preferred ?? "en_US")
@@ -71,6 +74,7 @@ final class Typist: ObservableObject {
         composer.reset()
         candidates = []
         candidatesExpanded = false
+        showsEmoji = false
         refreshContext()
     }
 
@@ -98,8 +102,53 @@ final class Typist: ObservableObject {
         case .mode: toggleMode()
         case .space: space()
         case .ret: returnKey()
+        case .emoji:
+            commitComposition()
+            showsEmoji = true
+        case .mic:
+            commitComposition()
+            onMic?()
         case .globe, .spacer: break
         }
+    }
+
+    func insertEmoji(_ emoji: String) {
+        commitComposition()
+        lastWasSpace = false
+        lastCorrection = nil
+        proxy?.insertText(emoji)
+        EmojiCatalog.noteUsed(emoji)
+        refreshContext()
+    }
+
+    /// Held delete, after a moment: whole words at a time (as the system keyboard does).
+    func deleteWord() {
+        lastWasSpace = false
+        lastCorrection = nil
+        if composer.isComposing {
+            composer.reset()
+            refreshCandidates()
+            return
+        }
+        guard let proxy else { return }
+        let before = proxy.documentContextBeforeInput ?? ""
+        var count = 0
+        var sawWord = false
+        for ch in before.reversed() {
+            if ch.isWhitespace || ch.isPunctuation {
+                if sawWord { break }
+            } else {
+                sawWord = true
+                // CJK has no spaces: take one character at a time there.
+                if ch.unicodeScalars.first.map({ $0.value >= 0x2E80 }) == true {
+                    if count == 0 { count = 1 }
+                    break
+                }
+            }
+            count += 1
+        }
+        for _ in 0..<max(1, count) { proxy.deleteBackward() }
+        refreshContext()
     }
 
     func moveCursor(_ by: Int) {
@@ -296,7 +345,7 @@ final class Typist: ObservableObject {
         }
         let before = proxy.documentContextBeforeInput ?? ""
         let should: Bool
-        switch proxy.autocapitalizationType ?? .sentences {
+        switch proxy.autocapitalizationType {
         case .none: should = false
         case .allCharacters: should = true
         case .words: should = before.isEmpty || before.last!.isWhitespace
@@ -311,7 +360,7 @@ final class Typist: ObservableObject {
     private var autocorrectEnabled: Bool {
         guard mode == .english, let proxy else { return false }
         if proxy.autocorrectionType == .no { return false }
-        switch proxy.keyboardType ?? .default {
+        switch proxy.keyboardType {
         case .emailAddress, .URL, .webSearch, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad:
             return false
         default:
@@ -363,7 +412,23 @@ final class Typist: ObservableObject {
 
     private func guesses(for word: String) -> [String] {
         let range = NSRange(location: 0, length: (word as NSString).length)
-        return (checker.guesses(forWordRange: range, in: word, language: language) ?? []).map { matchCase($0, to: word) }
+        var list = checker.guesses(forWordRange: range, in: word, language: language) ?? []
+        // A missed double letter (helo, ofice, adress) is the commonest slip, but UITextChecker
+        // ranks it level with a changed letter (help); put it first, as the system keyboard does.
+        if let i = list.prefix(4).firstIndex(where: { Self.isDoubling($0.lowercased(), of: word.lowercased()) }), i > 0 {
+            list.insert(list.remove(at: i), at: 0)
+        }
+        return list.map { matchCase($0, to: word) }
+    }
+
+    /// Whether `guess` is `word` with one of its letters typed twice.
+    static func isDoubling(_ guess: String, of word: String) -> Bool {
+        let g = Array(guess), w = Array(word)
+        guard g.count == w.count + 1 else { return false }
+        for i in 0..<w.count where g[i] != w[i] {
+            return i > 0 && g[i] == g[i - 1] && Array(g[(i + 1)...]) == Array(w[i...])
+        }
+        return g[w.count] == w[w.count - 1]
     }
 
     /// What the word should become when space is pressed, or nil to leave it.

@@ -9,7 +9,7 @@ final class KeyboardViewController: UIInputViewController {
 
     /// Suggestion bar plus four rows of keys, like the system keyboard; shorter in landscape.
     static func height(for traits: UITraitCollection) -> CGFloat {
-        traits.verticalSizeClass == .compact ? 200 : 264
+        traits.verticalSizeClass == .compact ? 200 : KeyMetrics.total
     }
 
     override func loadView() {

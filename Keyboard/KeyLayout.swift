@@ -26,6 +26,9 @@ enum KeyKind: Equatable {
     case space
     case ret
     case globe
+    case emoji
+    /// Murmur's dictation mic, bottom right where the system's sits.
+    case mic
     /// Empty room between keys (row 3's gaps beside shift and delete).
     case spacer
 }
@@ -71,7 +74,7 @@ enum KeyLayout {
             rows = [
                 chars("qwertyuiop"),
                 chars("asdfghjkl"),
-                [fn(.shift, 1.35), gap(0.15)] + chars("zxcvbnm") + [gap(0.15), fn(.delete, 1.35)],
+                [fn(.shift, 1.29), gap(0.21)] + chars("zxcvbnm") + [gap(0.21), fn(.delete, 1.29)],
             ]
         case .numbers:
             let second = chinese
@@ -81,7 +84,7 @@ enum KeyLayout {
             rows = [
                 chars("1234567890"),
                 second.map { char($0) },
-                [fn(.layer(.symbols), 1.35), gap(0.15)] + third.map { char($0, 1.4) } + [gap(0.15), fn(.delete, 1.35)],
+                [fn(.layer(.symbols), 1.29), gap(0.21)] + third.map { char($0, 1.4) } + [gap(0.21), fn(.delete, 1.29)],
             ]
         case .symbols:
             let first = chinese
@@ -94,22 +97,26 @@ enum KeyLayout {
             rows = [
                 first.map { char($0) },
                 second.map { char($0) },
-                [fn(.layer(.numbers), 1.35), gap(0.15)] + third.map { char($0, 1.4) } + [gap(0.15), fn(.delete, 1.35)],
+                [fn(.layer(.numbers), 1.29), gap(0.21)] + third.map { char($0, 1.4) } + [gap(0.21), fn(.delete, 1.29)],
             ]
         }
 
-        var bottom: [KeySpec] = [fn(.layer(input.layer == .letters ? .numbers : .letters), 1.25), fn(.mode, 1.25)]
-        if input.showsGlobe { bottom.append(fn(.globe, 1.25)) }
-        bottom.append(KeySpec(kind: .space, width: .flex))
+        // 123 · emoji · 中/EN · space · return · mic. Addresses swap emoji and 中/EN for @ and .
+        let address: [String]?
         switch input.keyboardType {
-        case .emailAddress:
-            bottom += [char("@"), char(".")]
-        case .URL, .webSearch:
-            bottom += [char("/"), char(".")]
-        default:
-            break
+        case .emailAddress: address = ["@", "."]
+        case .URL, .webSearch: address = ["/", "."]
+        default: address = nil
         }
-        bottom.append(KeySpec(kind: .ret, width: .units(2.4), tone: input.returnIsAction ? .action : .function))
+        // Apple's row is 123 1.25 · emoji 1.25 · space 5 · return 2.5; 中/EN and the mic take
+        // their room from space and return (return shows a glyph, so it can be narrower).
+        var bottom: [KeySpec] = [fn(.layer(input.layer == .letters ? .numbers : .letters), 1.25)]
+        if input.showsGlobe { bottom.append(fn(.globe, 1.0)) }
+        if address == nil { bottom += [fn(.emoji, 1.25), fn(.mode, 1.0)] }
+        bottom.append(KeySpec(kind: .space, width: .flex))
+        if let address { bottom += address.map { char($0) } }
+        bottom.append(KeySpec(kind: .ret, width: .units(1.75), tone: input.returnIsAction ? .action : .function))
+        bottom.append(fn(.mic, 1.0))
         rows.append(bottom)
         return rows
     }

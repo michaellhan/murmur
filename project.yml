@@ -29,6 +29,14 @@ targets:
     platform: iOS
     sources:
       - App
+      # The typing surface is shared with the app for its keyboard test page (debug builds).
+      - Keyboard/KeyLayout.swift
+      - Keyboard/KeysView.swift
+      - Keyboard/Typist.swift
+      - Keyboard/TextTarget.swift
+      - Keyboard/TypingSurface.swift
+      - Keyboard/EmojiPanel.swift
+      - Keyboard/Resources
     dependencies:
       - target: MurmurKeyboard
       - package: WhisperKit
