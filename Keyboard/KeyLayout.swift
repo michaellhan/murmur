@@ -64,7 +64,7 @@ struct KeyboardLayoutInput: Equatable {
 }
 
 /// iPhone portrait layouts modelled on the system keyboard: ten-unit rows, row 2 inset half a
-/// key, shift and delete at the ends of row 3, and a bottom row of 123 · 中/EN · space · return.
+/// key, shift and delete at the ends of row 3, and a bottom row of 123 · emoji · space · return.
 enum KeyLayout {
     static func rows(_ input: KeyboardLayoutInput) -> [[KeySpec]] {
         let chinese = input.mode == .pinyin
@@ -117,7 +117,8 @@ enum KeyLayout {
         var bottom: [KeySpec] = [fn(.layer(input.layer == .letters ? .numbers : .letters), 1.25)]
         if input.showsGlobe { bottom.append(fn(.globe, 1.0)) }
         if address == nil { bottom.append(fn(.emoji, 1.25)) }
-        bottom.append(fn(.mode, 1.0))
+        // (中/EN is in the bar's left corner, not here: beside the space bar it took the left
+        // thumb's share of space and was hit by mistake. This row is now exactly Apple's.)
         bottom.append(KeySpec(kind: .space, width: .flex))
         if let address { bottom += address.map { char($0) } }
         bottom.append(KeySpec(kind: .ret, width: .units(2.5), tone: input.returnIsAction ? .action : .function))

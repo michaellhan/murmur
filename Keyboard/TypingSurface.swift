@@ -73,7 +73,7 @@ struct TypingSurface: View {
 }
 
 /// Composing pinyin: the pinyin and its candidates. Typing English: up to three suggestions.
-/// Otherwise: the dictation language. Murmur's mic sits at the bar's right end, where Apple's
+/// Otherwise: the dictation language. 中/EN sits at the bar's left end and Murmur's mic at its right end, where Apple's
 /// keyboard has its bar button, except while composing (the candidate chevron is there).
 private struct TopBar: View {
     @ObservedObject var typist: Typist
@@ -86,7 +86,11 @@ private struct TopBar: View {
                 composition
                 expandButton
             } else {
+                modeButton
                 if !bar.suggestions.isEmpty {
+                    Rectangle()
+                        .fill(KeyStyle.barDivider)
+                        .frame(width: 1, height: 24)
                     SuggestionRow(typist: typist, bar: bar)
                     // Apple's bar sets an end icon off with a divider, like its slots.
                     Rectangle()
@@ -100,7 +104,7 @@ private struct TopBar: View {
             }
         }
         // Apple's end icons sit 18 pt in from the edge, its divider 42 pt.
-        .padding(.leading, 4)
+        .padding(.leading, bar.isComposing ? 4 : 0)
         .padding(.trailing, bar.isComposing ? 4 : 0)
     }
 
@@ -135,6 +139,27 @@ private struct TopBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(typist.candidatesExpanded ? "Fewer candidates" : "More candidates")
+    }
+
+    /// Chinese / English, in the bar's left corner (mirroring the mic): out of the way of the
+    /// space bar, where it was hit by mistake. The script in use is solid, the other dimmed.
+    private var modeButton: some View {
+        let on = Color.primary, off = Color.secondary.opacity(0.55)
+        return Button {
+            UIDevice.current.playInputClick()
+            typist.key(.mode)
+        } label: {
+            (Text("中").font(.system(size: 13)).foregroundColor(typist.mode == .pinyin ? on : off)
+                + Text("/").font(.system(size: 14)).foregroundColor(off)
+                + Text("EN").font(.system(size: 14)).foregroundColor(typist.mode == .english ? on : off))
+                .lineLimit(1)
+                .fixedSize()
+                .frame(width: 50)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(KeyPress())
+        .accessibilityLabel(typist.mode == .pinyin ? "Switch to English" : "Switch to Chinese")
     }
 
     private var micButton: some View {
