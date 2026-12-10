@@ -45,6 +45,17 @@ final class PinyinTests: XCTestCase {
         }
     }
 
+    func testLearnedPhraseComesFirst() {
+        let d = Self.dict
+        let picked = d.candidates(for: "wysjl").first { $0.isPhrase }
+        XCTAssertNotNil(picked)
+        XCTAssertFalse(d.candidates(for: "ni").first!.isPhrase)
+        d.learnedPhrases = [PinyinDictionary.phraseKey("WYSJL"): "我要睡觉了"]
+        XCTAssertEqual(top("wysjl"), ["我要睡觉了"])
+        XCTAssertTrue(d.candidates(for: "wysjl").first!.isPhrase)
+        d.learnedPhrases = [:]
+    }
+
     func testModelUsesTextBefore() {
         XCTAssertEqual(lm("shi", context: "我"), ["是"])
         XCTAssertEqual(lm("ma", context: "你好"), ["吗"])

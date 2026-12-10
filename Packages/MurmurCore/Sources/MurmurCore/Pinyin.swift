@@ -5,10 +5,14 @@ public struct PinyinCandidate: Equatable, Sendable {
     public let text: String
     /// How many characters of the typed input this candidate covers, counted from the start.
     public let consumed: Int
+    /// True for a guess built from several dictionary words (or a phrase learned from one),
+    /// which is worth remembering as a whole when picked.
+    public let isPhrase: Bool
 
-    public init(text: String, consumed: Int) {
+    public init(text: String, consumed: Int, isPhrase: Bool = false) {
         self.text = text
         self.consumed = consumed
+        self.isPhrase = isPhrase
     }
 }
 
@@ -38,6 +42,14 @@ public final class PinyinDictionary: @unchecked Sendable {
 
     /// Extra weight for words the person has picked before (text → log-scale bonus).
     public var boost: [String: Float] = [:]
+    /// Phrases the person picked for an exact input (key from `phraseKey`), offered first when
+    /// they type it again.
+    public var learnedPhrases: [String: String] = [:]
+
+    /// The form typed input is learned under: lower case, letters and apostrophes only.
+    public static func phraseKey(_ raw: String) -> String {
+        String(raw.lowercased().filter { $0 == "'" || ($0.isASCII && $0.isLetter) })
+    }
 
     static let initials: Set<String> = [
         "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x",
@@ -143,15 +155,18 @@ public final class PinyinDictionary: @unchecked Sendable {
 
         var out: [PinyinCandidate] = []
         var seen = Set<String>()
-        func add(_ text: String, _ consumed: Int) {
+        func add(_ text: String, _ consumed: Int, phrase: Bool = false) {
             guard !text.isEmpty, seen.insert(text).inserted else { return }
-            out.append(PinyinCandidate(text: text, consumed: consumed))
+            out.append(PinyinCandidate(text: text, consumed: consumed, isPhrase: phrase))
         }
 
         let full = input.raw.count
+        if let learned = learnedPhrases[Self.phraseKey(raw)] {
+            add(learned, full, phrase: true)
+        }
         let start = context.flatMap { model?.context(before: $0) } ?? Self.noWord
         for sentence in sentences(for: input, keep: Self.sentenceCount, context: start) {
-            add(sentence.text, full)
+            add(sentence.text, full, phrase: sentence.words > 1)
         }
         for item in ranked {
             add(item.text, item.consumed)

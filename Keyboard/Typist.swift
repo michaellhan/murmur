@@ -40,6 +40,7 @@ final class Typist: ObservableObject {
     private static var dictionary: PinyinDictionary?
     private static let defaults = UserDefaults.standard
     private static let picksKey = "pinyinPicks"
+    private static let phrasesKey = "pinyinPhrases"
 
     init(target: TextTarget, lexiconFrom controller: UIInputViewController?) {
         self.target = target
@@ -126,7 +127,18 @@ final class Typist: ObservableObject {
         lastWasSpace = false
         lastCorrection = nil
         if composer.isComposing {
-            composer.reset()
+            // A syllable at a time (then a picked word at a time), so a held delete can stop
+            // midway instead of losing the whole composition.
+            if !composer.pending.isEmpty, let dict = Self.dictionary {
+                let syllable = dict.segmented(composer.pending).split(separator: " ").last?.count ?? 1
+                var removed = 0
+                while removed < syllable, !composer.pending.isEmpty {
+                    if composer.pending.last != "'" { removed += 1 }
+                    composer.backspace()
+                }
+            } else {
+                composer.backspace()
+            }
             refreshCandidates()
             return
         }
@@ -288,12 +300,31 @@ final class Typist: ObservableObject {
     }
 
     func pick(_ candidate: PinyinCandidate) {
+        // All the pinyin of this composition, for learning the finished phrase.
+        let typed = composer.picked.map(\.pinyin).joined() + composer.pending
+        let builtInSteps = !composer.picked.isEmpty
         if let text = composer.choose(candidate) {
             proxy?.insertText(text)
             candidatesExpanded = false
+            if candidate.isPhrase || builtInSteps { learnPhrase(text, for: typed) }
         }
-        remember(candidate.text)
+        if !candidate.isPhrase { remember(candidate.text) }
         refreshCandidates()
+    }
+
+    /// The returnLabel the key grid shows: Chinese in 中 mode, and 确认 (enter the letters as
+    /// typed) while composing, as on the system pinyin keyboard.
+    func displayedReturnLabel(_ english: String) -> String {
+        guard mode == .pinyin else { return english }
+        if composer.isComposing { return "确认" }
+        switch english {
+        case "go": return "前往"
+        case "search": return "搜索"
+        case "send": return "发送"
+        case "done": return "完成"
+        case "next": return "下一项"
+        default: return english
+        }
     }
 
     /// Commits whatever is being composed: the top candidates, or the raw letters.
@@ -530,6 +561,7 @@ final class Typist: ObservableObject {
     private func loadDictionary() {
         if let dict = Self.dictionary {
             dict.boost = Self.boosts()
+            dict.learnedPhrases = Self.phrases()
             dictionaryReady = true
             return
         }
@@ -541,6 +573,7 @@ final class Typist: ObservableObject {
             await MainActor.run {
                 guard let dict else { return }
                 dict.boost = Self.boosts()
+                dict.learnedPhrases = Self.phrases()
                 Self.dictionary = dict
                 self.dictionaryReady = true
                 if self.composer.isComposing { self.refreshCandidates() }
@@ -558,6 +591,23 @@ final class Typist: ObservableObject {
         }
         Self.defaults.set(picks, forKey: Self.picksKey)
         Self.dictionary?.boost[text] = Self.weight(picks[text] ?? 0)
+    }
+
+    /// Remembers that `pinyin` (as typed) meant `text`, so typing it again offers it first.
+    private func learnPhrase(_ text: String, for pinyin: String) {
+        let key = PinyinDictionary.phraseKey(pinyin)
+        guard key.count >= 2, text.count >= 2 else { return }
+        var phrases = Self.phrases()
+        phrases[key] = text
+        if phrases.count > 2000 {
+            for k in phrases.keys.shuffled().prefix(500) { phrases[k] = nil }
+        }
+        Self.defaults.set(phrases, forKey: Self.phrasesKey)
+        Self.dictionary?.learnedPhrases = phrases
+    }
+
+    private static func phrases() -> [String: String] {
+        defaults.dictionary(forKey: phrasesKey) as? [String: String] ?? [:]
     }
 
     private static func boosts() -> [String: Float] {

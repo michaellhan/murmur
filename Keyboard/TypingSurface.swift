@@ -32,7 +32,8 @@ struct TypingSurface: View {
                 } else {
                     KeysGrid(rows: KeyLayout.rows(layoutInput),
                              labels: KeyLabels(shift: typist.shift, mode: typist.mode, layer: typist.layer,
-                                               returnLabel: returnLabel, micEnabled: dictation.hasFullAccess),
+                                               returnLabel: typist.displayedReturnLabel(returnLabel),
+                                               micEnabled: dictation.hasFullAccess),
                              events: KeyEvents(key: { typist.key($0) },
                                                moveCursor: { typist.moveCursor($0) },
                                                deleteWord: { typist.deleteWord() }),
