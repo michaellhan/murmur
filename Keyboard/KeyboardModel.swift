@@ -52,7 +52,10 @@ final class KeyboardModel: ObservableObject {
     var inputController: UIInputViewController? { controller }
     /// Typing numbers (counts and timings, never text) go in the shared folder, where they can
     /// be read off the phone when the keyboard feels wrong.
-    var statsURL: URL? { store?.directory.appendingPathComponent("kbstats.json") }
+    /// (In the group's Library folder: the only part of it developer tools can copy off the phone.)
+    var statsURL: URL? {
+        store?.directory.deletingLastPathComponent().appendingPathComponent("Library/kbstats.json")
+    }
 
     func appear() {
         guard let controller else { return }

@@ -221,6 +221,10 @@ private final class LabModel: ObservableObject {
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("kbtouch.txt")
             try? text.write(to: url, atomically: true, encoding: .utf8)
+            // Also where the keyboard keeps its typing numbers, to show that folder can be read.
+            if let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: MurmurIDs.appGroup) {
+                try? text.write(to: group.appendingPathComponent("Library/kbtouch.txt"), atomically: true, encoding: .utf8)
+            }
         }
         guard let keys = Self.findKeys() else {
             lines.append("FAIL no key grid on screen")
