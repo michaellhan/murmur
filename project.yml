@@ -70,6 +70,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.mhan.murmur
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+      configs:
+        # Optimized like the keyboard, so the keyboard lab's timings match the real thing.
+        Debug:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
 
   MurmurKeyboard:
     type: app-extension

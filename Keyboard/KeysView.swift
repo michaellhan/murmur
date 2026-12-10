@@ -1,3 +1,4 @@
+import MurmurCore
 import SwiftUI
 import UIKit
 
@@ -18,6 +19,9 @@ struct KeyEvents {
     var moveCursor: (Int) -> Void
     /// Delete held long enough to go word by word.
     var deleteWord: () -> Void
+    /// How likely each letter is to come next (log scale), read on touch-down to size the
+    /// letter keys' hit targets.
+    var letterPrior: () -> [Character: Float] = { [:] }
 }
 
 /// Geometry of the key grid, measured against the system keyboard.
@@ -65,6 +69,10 @@ final class KeysView: UIView {
     private struct Tracked {
         var row: Int
         var col: Int
+        /// The key drawn under the finger when it came down (`row`/`col` may differ: the hit
+        /// target of a likelier letter can reach past its drawn edge).
+        var drawnRow: Int
+        var drawnCol: Int
         var startX: CGFloat
         var origin: Origin = .normal
         var cursorSteps = 0
@@ -192,6 +200,33 @@ final class KeysView: UIView {
         return best.map { (row, $0.col) }
     }
 
+    /// The key a new touch means: the drawn key, unless it is a letter near the edge of a
+    /// letter that is likelier to come next (see `TouchTargets`).
+    private func letterKey(at point: CGPoint, near drawn: (row: Int, col: Int)) -> (row: Int, col: Int) {
+        guard labels.layer == .letters, case .char = rows[drawn.row][drawn.col].kind else { return drawn }
+        let prior = events.letterPrior()
+        guard !prior.isEmpty else { return drawn }
+        var keys: [(letter: Character, frame: CGRect)] = []
+        var places: [(Int, Int)] = []
+        for r in max(0, drawn.row - 1)...min(rows.count - 1, drawn.row + 1) {
+            for (c, spec) in rows[r].enumerated() {
+                guard case .char(let text) = spec.kind, text.count == 1,
+                      let letter = text.lowercased().first, letter.isASCII, letter.isLetter else { continue }
+                keys.append((letter, caps[r][c].frame))
+                places.append((r, c))
+            }
+        }
+        let width = (bounds.width - GridMetrics.edge * 2 + GridMetrics.gap) / 10
+        var height: CGFloat = 54
+        if rows.count > 1, let top = caps[0].first(where: { !$0.isHidden }),
+           let next = caps[1].first(where: { !$0.isHidden }) {
+            height = next.frame.minY - top.frame.minY
+        }
+        guard let i = TouchTargets.choose(point, keys: keys, prior: prior,
+                                          pitch: CGSize(width: width, height: height)) else { return drawn }
+        return places[i]
+    }
+
     private func spec(_ t: Tracked) -> KeySpec? {
         guard t.row < rows.count, t.col < rows[t.row].count else { return nil }
         return rows[t.row][t.col]
@@ -201,7 +236,8 @@ final class KeysView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
-            guard let (r, c) = key(at: touch.location(in: self)) else { continue }
+            guard let drawn = key(at: touch.location(in: self)) else { continue }
+            let (r, c) = letterKey(at: touch.location(in: self), near: drawn)
             let spec = rows[r][c]
             if spec.kind == .globe { continue }
             // Rolling over: a new finger commits whatever another finger is on.
@@ -214,7 +250,7 @@ final class KeysView: UIView {
             UIDevice.current.playInputClick()
             if haptics { feedback.impactOccurred(intensity: 0.7) }
             let x = touch.location(in: self).x
-            var t = Tracked(row: r, col: c, startX: x)
+            var t = Tracked(row: r, col: c, drawnRow: drawn.row, drawnCol: drawn.col, startX: x)
             switch spec.kind {
             case .shift:
                 events.key(.shift)
@@ -227,7 +263,9 @@ final class KeysView: UIView {
                 events.key(.layer(target))
                 t.origin = .layer(back: back)
                 // The layout changed under the finger; it now rests on the key in the same place.
-                if let (nr, nc) = key(at: touch.location(in: self)) { t.row = nr; t.col = nc }
+                if let (nr, nc) = key(at: touch.location(in: self)) {
+                    t.row = nr; t.col = nc; t.drawnRow = nr; t.drawnCol = nc
+                }
             case .char:
                 scheduleAlternates(for: ObjectIdentifier(touch))
             default:
@@ -270,7 +308,9 @@ final class KeysView: UIView {
                 break
             default:
                 // Slide onto another key: for letters (fixing a miss), and from shift or a layer key.
-                guard let (r, c) = key(at: point), (r, c) != (t.row, t.col) else { continue }
+                // A slide counts once the finger reaches another drawn key.
+                guard let (r, c) = key(at: point), (r, c) != (t.drawnRow, t.drawnCol),
+                      (r, c) != (t.row, t.col) else { continue }
                 let next = rows[r][c]
                 let canSlide: Bool
                 switch t.origin {
@@ -284,6 +324,8 @@ final class KeysView: UIView {
                 setPressed(t.row, t.col, false)
                 t.row = r
                 t.col = c
+                t.drawnRow = r
+                t.drawnCol = c
                 t.moved = true
                 tracked[id] = t
                 setPressed(r, c, true)
@@ -445,7 +487,7 @@ enum Alternates {
 }
 
 /// One key: a rounded cap with a hairline shadow, a text or symbol label.
-private final class KeyCap: UIView {
+final class KeyCap: UIView {
     private let label = UILabel()
     private let icon = UIImageView()
     private var tone: KeyTone = .letter

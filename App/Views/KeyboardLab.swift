@@ -10,6 +10,9 @@ import UIKit
 /// `-kbType "helo wrold "` types a script through the real key handling: letters, space, `<`
 /// delete, `\n` return, `~` 中/EN, `%` emoji panel, `+` all candidates, `#` 123, `$` #+=.
 /// `-kbBottom N` sets the height of the system strip under the keys (globe and mic).
+/// `-kbBench YES` times typing (English, then pinyin) through the real key handling: for each
+/// key, how long the main thread stays busy, redraw included. Results go on screen and to
+/// Documents/kbbench.txt (`devicectl device copy from --domain-type appDataContainer`).
 struct KeyboardLab: View {
     let variant: String
     @StateObject private var lab = LabModel()
@@ -22,7 +25,14 @@ struct KeyboardLab: View {
                     .padding()
                 Spacer()
             } else {
-                LabText(target: lab.target)
+                if let report = lab.report {
+                    Text(report).font(.system(size: 11, design: .monospaced)).padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !UserDefaults.standard.bool(forKey: "kbBench") {
+                    // (Left out of the timing bench: in the real keyboard the text is the app's.)
+                    LabText(target: lab.target)
+                }
                 Spacer()
                 TypingSurface(typist: lab.typist,
                               dictation: DictationInfo(hasFullAccess: true, languageLabel: "Auto", message: nil,
@@ -43,6 +53,10 @@ struct KeyboardLab: View {
         }
         .preferredColorScheme(UserDefaults.standard.bool(forKey: "demoLight") ? .light : nil)
         .task {
+            if variant == "kb", UserDefaults.standard.bool(forKey: "kbBench") {
+                await lab.bench()
+                return
+            }
             guard variant == "kb", let script = UserDefaults.standard.string(forKey: "kbType") else { return }
             lab.typist.appear()
             try? await Task.sleep(for: .milliseconds(1200))   // let the pinyin dictionary load
@@ -51,7 +65,11 @@ struct KeyboardLab: View {
                 try? await Task.sleep(for: .milliseconds(40))
             }
         }
-        .onAppear { if UserDefaults.standard.string(forKey: "kbType") == nil { lab.typist.appear() } }
+        .onAppear {
+            if UserDefaults.standard.string(forKey: "kbType") == nil, !UserDefaults.standard.bool(forKey: "kbBench") {
+                lab.typist.appear()
+            }
+        }
     }
 }
 
@@ -99,6 +117,7 @@ private struct LabText: View {
 private final class LabModel: ObservableObject {
     let target = StringTarget()
     let typist: Typist
+    @Published var report: String?
 
     init() {
         typist = Typist(target: target, lexiconFrom: nil)
@@ -116,6 +135,96 @@ private final class LabModel: ObservableObject {
         case "$": typist.key(.layer(.symbols))
         default: typist.key(.char(String(ch)))
         }
+    }
+
+    /// Plays one key and returns how long (ms) until the main run loop next goes idle, which
+    /// includes SwiftUI's update and the Core Animation commit for that key.
+    var keyMs: [Double] = []
+    var suggestMs: [Double] = []
+
+    private func timed(_ ch: Character) async -> Double {
+        let t0 = CACurrentMediaTime()
+        let s0 = Typist.debugSuggestMs
+        play(ch)
+        let t1 = CACurrentMediaTime()
+        defer {
+            keyMs.append((t1 - t0) * 1000)
+        }
+        let total: Double = await withCheckedContinuation { cont in
+            var observer: CFRunLoopObserver?
+            observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false,
+                                                          CFIndex.max) { _, _ in
+                if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+                cont.resume(returning: (CACurrentMediaTime() - t0) * 1000)
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        }
+        suggestMs.append(Typist.debugSuggestMs - s0)
+        return total
+    }
+
+    private func timedOld(_ ch: Character) async -> Double {
+        let t0 = CACurrentMediaTime()
+        play(ch)
+        return await withCheckedContinuation { cont in
+            var observer: CFRunLoopObserver?
+            observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false,
+                                                          CFIndex.max) { _, _ in
+                if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+                cont.resume(returning: (CACurrentMediaTime() - t0) * 1000)
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        }
+    }
+
+    func bench() async {
+        typist.appear()
+        var lines: [String] = []
+        func stats(_ name: String, _ ms: [Double]) {
+            guard !ms.isEmpty else { return }
+            let s = ms.sorted()
+            let p = { (q: Double) in s[min(s.count - 1, Int(Double(s.count - 1) * q))] }
+            lines.append(String(format: "%@ n=%d med %.1f p90 %.1f p99 %.1f max %.1f ms",
+                                name.padding(toLength: 14, withPad: " ", startingAt: 0), s.count, p(0.5), p(0.9), p(0.99), s.last!))
+        }
+        func run(_ script: String, rounds: Int) async -> (letters: [Double], others: [Double]) {
+            keyMs = []; suggestMs = []
+            var letters: [Double] = [], others: [Double] = []
+            for _ in 0..<rounds {
+                for ch in script {
+                    let ms = await timed(ch)
+                    if ch.isLetter { letters.append(ms) } else { others.append(ms) }
+                    try? await Task.sleep(for: .milliseconds(60))
+                }
+            }
+            return (letters, others)
+        }
+
+        try? await Task.sleep(for: .milliseconds(800))
+        if typist.mode == .pinyin { play("~") }
+        let en = await run("the quick brown fox jumps over teh lazy dog and thne it runs away ", rounds: 3)
+        stats("en letter", en.letters)
+        stats("en space/del", en.others)
+        stats("en key handler", keyMs)
+        stats("en suggestions", suggestMs)
+
+        let t0 = CACurrentMediaTime()
+        play("~")
+        while !typist.dictionaryReady, CACurrentMediaTime() - t0 < 10 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        lines.append(String(format: "pinyin dictionary load %.0f ms", (CACurrentMediaTime() - t0) * 1000))
+        let zh = await run("woyaoshuijiaole wysjl jintiantianqihenhao nihaoma wobuzhidao nzgsm xiexienile ", rounds: 3)
+        stats("zh letter", zh.letters)
+        stats("zh space(pick)", zh.others)
+        stats("zh key handler", keyMs)
+        play("~")
+
+        let text = lines.joined(separator: "\n")
+        report = text
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("kbbench.txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 }
 

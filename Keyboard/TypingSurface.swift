@@ -10,6 +10,17 @@ struct DictationInfo {
     var cycleLanguage: () -> Void
 }
 
+/// What the bar above the keys shows, published apart from Typist so typing redraws only it.
+@MainActor
+final class TypingBar: ObservableObject {
+    @Published var suggestions: [Suggestion] = []
+    @Published var candidates: [PinyinCandidate] = []
+    @Published var isComposing = false
+    /// The pinyin line: picked words, then the rest split into syllables.
+    @Published var composition = ""
+    @Published var dictionaryReady = false
+}
+
 /// The typing keyboard: a suggestion bar over the keys, or the emoji panel, or every pinyin
 /// candidate. Shared by the keyboard extension and the app's keyboard test page.
 struct TypingSurface: View {
@@ -25,10 +36,10 @@ struct TypingSurface: View {
             EmojiPanel(typist: typist)
         } else {
             VStack(spacing: 0) {
-                TopBar(typist: typist, dictation: dictation)
+                TopBar(typist: typist, bar: typist.bar, dictation: dictation)
                     .frame(height: KeyMetrics.barHeight)
                 if typist.candidatesExpanded {
-                    CandidateGrid(typist: typist)
+                    CandidateGrid(typist: typist, bar: typist.bar)
                 } else {
                     KeysGrid(rows: KeyLayout.rows(layoutInput),
                              labels: KeyLabels(shift: typist.shift, mode: typist.mode, layer: typist.layer,
@@ -36,7 +47,8 @@ struct TypingSurface: View {
                                                micEnabled: dictation.hasFullAccess),
                              events: KeyEvents(key: { typist.key($0) },
                                                moveCursor: { typist.moveCursor($0) },
-                                               deleteWord: { typist.deleteWord() }),
+                                               deleteWord: { typist.deleteWord() },
+                                               letterPrior: { typist.letterPrior() }),
                              haptics: dictation.hasFullAccess,
                              controller: controller)
                         .padding(.top, KeyMetrics.keysTop)
@@ -57,15 +69,16 @@ struct TypingSurface: View {
 /// Otherwise: the dictation language (Murmur's mic is the bottom-right key).
 private struct TopBar: View {
     @ObservedObject var typist: Typist
+    @ObservedObject var bar: TypingBar
     let dictation: DictationInfo
 
     var body: some View {
         HStack(spacing: 0) {
-            if typist.composer.isComposing {
+            if bar.isComposing {
                 composition
                 expandButton
-            } else if !typist.suggestions.isEmpty {
-                SuggestionRow(typist: typist)
+            } else if !bar.suggestions.isEmpty {
+                SuggestionRow(typist: typist, bar: bar)
             } else {
                 idle
             }
@@ -76,39 +89,16 @@ private struct TopBar: View {
     private var composition: some View {
         // One line: the bar is only as tall as the system's suggestion bar.
         HStack(spacing: 0) {
-            Text(typist.compositionDisplay)
+            Text(bar.composition)
                 .font(.system(size: 15))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.leading, 8)
                 .padding(.trailing, 2)
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 0) {
-                    ForEach(Array(typist.candidates.prefix(60).enumerated()), id: \.offset) { index, candidate in
-                        Button {
-                            UIDevice.current.playInputClick()
-                            typist.pick(candidate)
-                        } label: {
-                            Text(candidate.text)
-                                .font(.system(size: 20, weight: index == 0 ? .semibold : .regular))
-                                .foregroundStyle(index == 0 ? KeyStyle.cobalt : .primary)
-                                .padding(.horizontal, 10)
-                                .frame(maxHeight: .infinity)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if typist.candidates.isEmpty {
-                        Text(typist.dictionaryReady ? " " : "…")
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                    }
-                }
+            CandidateStrip(candidates: bar.candidates, placeholder: bar.dictionaryReady ? nil : "…") {
+                typist.pick($0)
             }
-            .scrollIndicators(.hidden)
-            .hidingSystemScrollEdgeEffect()
-            .id(typist.composer.pending + typist.composer.pickedText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -167,10 +157,11 @@ private struct TopBar: View {
 /// Up to three English suggestions in equal slots. A correction that space will apply sits in a
 /// tinted slot; the word as typed shows in quotes beside it.
 private struct SuggestionRow: View {
-    @ObservedObject var typist: Typist
+    let typist: Typist
+    @ObservedObject var bar: TypingBar
 
     var body: some View {
-        let items = typist.suggestions
+        let items = bar.suggestions
         let hasCorrection = items.contains { $0.kind == .correction }
         HStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -203,12 +194,13 @@ private struct SuggestionRow: View {
 
 /// Every candidate in a grid, in place of the keys.
 private struct CandidateGrid: View {
-    @ObservedObject var typist: Typist
+    let typist: Typist
+    @ObservedObject var bar: TypingBar
 
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 0)], spacing: 0) {
-                ForEach(Array(typist.candidates.enumerated()), id: \.offset) { index, candidate in
+                ForEach(Array(bar.candidates.enumerated()), id: \.offset) { index, candidate in
                     Button {
                         UIDevice.current.playInputClick()
                         typist.pick(candidate)
@@ -276,5 +268,95 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+/// The pinyin candidates in one scrolling row. UIKit rather than SwiftUI: a SwiftUI row took
+/// most of a frame to redraw on every keystroke; this reuses its labels and lays them out by hand.
+struct CandidateStrip: UIViewRepresentable {
+    let candidates: [PinyinCandidate]
+    /// Shown when there are no candidates (the dictionary still loading).
+    let placeholder: String?
+    let onPick: (PinyinCandidate) -> Void
+
+    func makeUIView(context: Context) -> CandidateStripView { CandidateStripView() }
+
+    func updateUIView(_ view: CandidateStripView, context: Context) {
+        view.onPick = onPick
+        view.show(candidates, placeholder: placeholder)
+    }
+}
+
+final class CandidateStripView: UIScrollView {
+    var onPick: (PinyinCandidate) -> Void = { _ in }
+    private var items: [PinyinCandidate] = []
+    private var labels: [UILabel] = []
+    private var shown: [String] = []
+    private static let cobalt = UIColor { KeyCap.cobalt(for: $0) }
+    private static let padding: CGFloat = 10
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        alwaysBounceHorizontal = true
+        if #available(iOS 26.0, *) {
+            // The system edge blur reads as smeared text in a strip this short.
+            topEdgeEffect.isHidden = true
+            bottomEdgeEffect.isHidden = true
+            leftEdgeEffect.isHidden = true
+            rightEdgeEffect.isHidden = true
+        }
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ candidates: [PinyinCandidate], placeholder: String?) {
+        let list = Array(candidates.prefix(40))
+        items = list
+        let texts = list.isEmpty ? [placeholder ?? ""] : list.map(\.text)
+        guard texts != shown else { return }
+        shown = texts
+        while labels.count < texts.count {
+            let label = UILabel()
+            label.textAlignment = .center
+            addSubview(label)
+            labels.append(label)
+        }
+        for (i, label) in labels.enumerated() {
+            guard i < texts.count else {
+                label.isHidden = true
+                continue
+            }
+            label.isHidden = false
+            label.text = texts[i]
+            label.font = .systemFont(ofSize: 20, weight: i == 0 && !list.isEmpty ? .semibold : .regular)
+            label.textColor = list.isEmpty ? .secondaryLabel : (i == 0 ? Self.cobalt : .label)
+        }
+        layoutLabels()
+        contentOffset = .zero
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if labels.first?.frame.height != bounds.height { layoutLabels() }
+    }
+
+    private func layoutLabels() {
+        var x: CGFloat = 0
+        for (i, label) in labels.enumerated() where i < shown.count {
+            let width = ceil(label.intrinsicContentSize.width) + Self.padding * 2
+            label.frame = CGRect(x: x, y: 0, width: width, height: bounds.height)
+            x += width
+        }
+        contentSize = CGSize(width: x, height: bounds.height)
+    }
+
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        let x = gesture.location(in: self).x
+        guard let i = labels.prefix(items.count).firstIndex(where: { $0.frame.minX <= x && x < $0.frame.maxX }) else { return }
+        UIDevice.current.playInputClick()
+        onPick(items[i])
     }
 }

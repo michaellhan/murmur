@@ -39,6 +39,9 @@ public final class PinyinDictionary: @unchecked Sendable {
     private let model: PinyinLanguageModel?
     private let entryWord: [UInt16]
     private static let noWord = UInt16.max
+    /// Each start of a syllable ("" included) → how often each letter comes next, weighted by
+    /// how common the syllables are. Drives the touch targets of the pinyin keyboard.
+    let letterTable: [String: [Character: Float]]
 
     /// Extra weight for words the person has picked before (text → log-scale bonus).
     public var boost: [String: Float] = [:]
@@ -96,8 +99,10 @@ public final class PinyinDictionary: @unchecked Sendable {
         var words: [String] = []
         var logFreq: [Float] = []
         var total: Float = 0
+        var syllableWeight = [Float](repeating: 0, count: sortedNames.count)
         seq.reserveCapacity(encoded.count * 2)
         for entry in encoded {
+            for id in entry.ids { syllableWeight[Int(id)] += entry.freq }
             start.append(Int32(seq.count))
             length.append(UInt8(entry.ids.count))
             seq.append(contentsOf: entry.ids)
@@ -106,6 +111,14 @@ public final class PinyinDictionary: @unchecked Sendable {
             total += entry.freq
         }
 
+        var table: [String: [Character: Float]] = [:]
+        for (i, name) in sortedNames.enumerated() {
+            let chars = Array(name)
+            for n in 0..<chars.count {
+                table[String(chars[..<n]), default: [:]][chars[n], default: 0] += syllableWeight[i]
+            }
+        }
+        self.letterTable = table
         self.syllables = sortedNames
         self.syllableID = ids
         self.byPrefix = prefixes
@@ -133,6 +146,8 @@ public final class PinyinDictionary: @unchecked Sendable {
     }
 
     public var count: Int { words.count }
+
+    func syllableIDExists(_ name: String) -> Bool { syllableID[name] != nil }
 
     // MARK: Candidates
 

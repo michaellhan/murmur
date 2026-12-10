@@ -395,6 +395,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.mhan.murmur;
 				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;

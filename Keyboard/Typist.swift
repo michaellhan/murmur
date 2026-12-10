@@ -16,11 +16,36 @@ final class Typist: ObservableObject {
     @Published private(set) var mode: TypingMode
     @Published private(set) var layer: KeyLayer = .letters
     @Published private(set) var shift: ShiftState = .off
-    @Published private(set) var suggestions: [Suggestion] = []
-    @Published private(set) var candidates: [PinyinCandidate] = []
-    @Published private(set) var composer = PinyinComposer()
     @Published var candidatesExpanded = false
-    @Published private(set) var dictionaryReady = false
+    /// Whether pinyin is being composed (the return key reads 确认 meanwhile).
+    @Published private(set) var isComposing = false
+
+    /// What the bar above the keys shows. It is its own object so that a keystroke redraws only
+    /// the bar: anything published here on Typist redraws the whole keyboard, keys included.
+    let bar = TypingBar()
+    private(set) var suggestions: [Suggestion] {
+        get { bar.suggestions }
+        set { if newValue != bar.suggestions { bar.suggestions = newValue } }
+    }
+    private(set) var candidates: [PinyinCandidate] {
+        get { bar.candidates }
+        set { if newValue != bar.candidates { bar.candidates = newValue } }
+    }
+    private(set) var dictionaryReady: Bool {
+        get { bar.dictionaryReady }
+        set { if newValue != bar.dictionaryReady { bar.dictionaryReady = newValue } }
+    }
+    private(set) var composer = PinyinComposer() {
+        didSet { composerChanged() }
+    }
+
+    private func composerChanged() {
+        let composing = composer.isComposing
+        if composing != isComposing { isComposing = composing }
+        if composing != bar.isComposing { bar.isComposing = composing }
+        let shown = composing ? compositionDisplay : ""
+        if shown != bar.composition { bar.composition = shown }
+    }
     @Published var showsEmoji = false
 
     /// Called when the person switches between 中 and EN.
@@ -38,6 +63,15 @@ final class Typist: ObservableObject {
     private var lastCorrection: (original: String, replaced: String)?
 
     private static var dictionary: PinyinDictionary?
+    /// Every use of the dictionary except `segmented` (which reads only immutable data) runs
+    /// here: candidates are found off the main thread, so a keystroke never waits for them,
+    /// and the learned weights are only ever touched from this one queue.
+    private static let pinyinQueue = DispatchQueue(label: "murmur.pinyin", qos: .userInteractive)
+    /// Bumped per request, so a slow answer for older input is dropped.
+    private var candidateGeneration = 0
+    /// The input (pending pinyin and context) the shown candidates were computed for.
+    private var candidatesKey = ""
+    private var currentCandidatesKey: String { composer.pending + "\u{1}" + compositionContext }
     private static let defaults = UserDefaults.standard
     private static let picksKey = "pinyinPicks"
     private static let phrasesKey = "pinyinPhrases"
@@ -235,7 +269,7 @@ final class Typist: ObservableObject {
 
     private func space() {
         if composer.isComposing {
-            if let first = candidates.first {
+            if let first = currentCandidates().first {
                 pick(first)
             } else {
                 proxy?.insertText(composer.commitRaw())
@@ -302,7 +336,14 @@ final class Typist: ObservableObject {
         refreshContext()
     }
 
-    func pick(_ candidate: PinyinCandidate) {
+    func pick(_ shown: PinyinCandidate) {
+        // A tap on the bar picks what was on screen; if typing has moved on since, use the same
+        // word from the up-to-date list (its coverage is relative to what's typed now).
+        var candidate = shown
+        if candidatesKey != currentCandidatesKey {
+            guard let fresh = currentCandidates().first(where: { $0.text == shown.text }) else { return }
+            candidate = fresh
+        }
         // All the pinyin of this composition, for learning the finished phrase.
         let typed = composer.picked.map(\.pinyin).joined() + composer.pending
         let builtInSteps = !composer.picked.isEmpty
@@ -319,7 +360,7 @@ final class Typist: ObservableObject {
     /// typed) while composing, as on the system pinyin keyboard.
     func displayedReturnLabel(_ english: String) -> String {
         guard mode == .pinyin else { return english }
-        if composer.isComposing { return "确认" }
+        if isComposing { return "确认" }
         switch english {
         case "go": return "前往"
         case "search": return "搜索"
@@ -339,8 +380,11 @@ final class Typist: ObservableObject {
             var guardCount = 0
             while composer.isComposing, guardCount < 20 {
                 guardCount += 1
-                guard let first = Self.dictionary?.candidates(for: composer.pending, context: compositionContext,
-                                                              limit: 1).first,
+                let pending = composer.pending, context = compositionContext
+                let dict = Self.dictionary
+                guard let first = Self.pinyinQueue.sync(execute: {
+                          dict?.candidates(for: pending, context: context, limit: 1).first
+                      }),
                       !composer.pending.isEmpty else {
                     proxy?.insertText(composer.commitRaw())
                     break
@@ -348,6 +392,7 @@ final class Typist: ObservableObject {
                 if let text = composer.choose(first) { proxy?.insertText(text) }
             }
         }
+        candidateGeneration += 1
         candidates = []
         candidatesExpanded = false
     }
@@ -364,12 +409,41 @@ final class Typist: ObservableObject {
                 // Everything left was picked already; shouldn't linger.
                 proxy?.insertText(composer.commitRaw())
             }
+            candidateGeneration += 1
             candidates = []
             candidatesExpanded = false
             refreshContext()
             return
         }
-        candidates = Self.dictionary?.candidates(for: composer.pending, context: compositionContext) ?? []
+        guard let dict = Self.dictionary else {
+            candidates = []
+            return
+        }
+        let pending = composer.pending, context = compositionContext, key = currentCandidatesKey
+        candidateGeneration += 1
+        let generation = candidateGeneration
+        Self.pinyinQueue.async {
+            let found = dict.candidates(for: pending, context: context)
+            Task { @MainActor [weak self] in
+                guard let self, generation == self.candidateGeneration else { return }
+                self.candidates = found
+                self.candidatesKey = key
+            }
+        }
+    }
+
+    /// Candidates for exactly what is typed now: the shown ones if they're current, else found
+    /// right away (space or a tap can come before the background answer).
+    private func currentCandidates() -> [PinyinCandidate] {
+        let key = currentCandidatesKey
+        if candidatesKey == key { return candidates }
+        guard let dict = Self.dictionary, !composer.pending.isEmpty else { return [] }
+        let pending = composer.pending, context = compositionContext
+        let found = Self.pinyinQueue.sync { dict.candidates(for: pending, context: context) }
+        candidateGeneration += 1
+        candidates = found
+        candidatesKey = key
+        return found
     }
 
     /// The text the pinyin being typed follows: the field's text before the cursor plus the words
@@ -385,7 +459,10 @@ final class Typist: ObservableObject {
         refreshAutoShift()
         guard !suggestionsScheduled else { return }
         suggestionsScheduled = true
-        DispatchQueue.main.async { [weak self] in
+        // A short timer, not main.async: the run loop first commits the keystroke's frame and
+        // sleeps, then the spell checker runs, so it never delays the key itself. (A timer
+        // already due when the pass ends would run before the commit.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in
             guard let self else { return }
             self.suggestionsScheduled = false
             self.refreshSuggestions()
@@ -446,9 +523,61 @@ final class Typist: ObservableObject {
     }
 
     private func refreshSuggestions() {
+        #if DEBUG
+        let t0 = CACurrentMediaTime()
+        defer { Self.debugSuggestMs += (CACurrentMediaTime() - t0) * 1000 }
+        #endif
         let next = computeSuggestions()
         if next != suggestions { suggestions = next }
+        updateEnglishPrior()
     }
+
+    // MARK: Touch targets
+
+    /// The last English word the letter likelihoods were worked out for, and them.
+    private var priorWord: String?
+    private var englishPrior: [Character: Float] = [:]
+    /// Completions looked up while making suggestions, reused for the touch targets.
+    private var lastCompletions: (word: String, list: [String])?
+
+    /// How likely each letter is to come next, for the keys' hit testing (log scale, relative
+    /// to an even spread; empty when unknown). Read on touch-down, so it must be quick.
+    func letterPrior() -> [Character: Float] {
+        guard layer == .letters else { return [:] }
+        if mode == .pinyin {
+            return Self.dictionary?.nextLetterPrior(after: composer.pending) ?? [:]
+        }
+        let word = currentWord()
+        if word == priorWord { return englishPrior }
+        // Not worked out yet (suggestions come a moment after each key): no preference.
+        return word.isEmpty ? TouchTargets.english(prefix: "", completions: []) : [:]
+    }
+
+    private func updateEnglishPrior() {
+        guard mode == .english, layer == .letters else { return }
+        let word = currentWord()
+        guard word != priorWord else { return }
+        guard word.allSatisfy({ $0.isASCII && $0.isLetter }) else {
+            priorWord = word
+            englishPrior = [:]
+            return
+        }
+        let list: [String]
+        if word.isEmpty {
+            list = []
+        } else if let last = lastCompletions, last.word == word {
+            list = last.list
+        } else {
+            list = checker.completions(forPartialWordRange: NSRange(location: 0, length: (word as NSString).length),
+                                       in: word, language: language) ?? []
+        }
+        priorWord = word
+        englishPrior = TouchTargets.english(prefix: word, completions: list)
+    }
+    #if DEBUG
+    /// Time spent computing suggestions, for the keyboard lab's timing bench.
+    static var debugSuggestMs: Double = 0
+    #endif
 
     private func computeSuggestions() -> [Suggestion] {
         guard mode == .english, layer == .letters || !currentWord().isEmpty else {
@@ -483,6 +612,7 @@ final class Typist: ObservableObject {
             var seen = Set([word.lowercased()])
             let completions = checker.completions(forPartialWordRange: NSRange(location: 0, length: (word as NSString).length),
                                                   in: word, language: language) ?? []
+            lastCompletions = (word, completions)
             let matched = completions.map { matchCase($0, to: word) }
             out.append(Suggestion(text: word, kind: .literal))
             for c in matched where seen.insert(c.lowercased()).inserted {
@@ -585,8 +715,11 @@ final class Typist: ObservableObject {
 
     private func loadDictionary() {
         if let dict = Self.dictionary {
-            dict.boost = Self.boosts()
-            dict.learnedPhrases = Self.phrases()
+            let boosts = Self.boosts(), phrases = Self.phrases()
+            Self.pinyinQueue.async {
+                dict.boost = boosts
+                dict.learnedPhrases = phrases
+            }
             dictionaryReady = true
             return
         }
@@ -597,11 +730,15 @@ final class Typist: ObservableObject {
             let dict = try? PinyinDictionary(contentsOf: url, model: model)
             await MainActor.run {
                 guard let dict else { return }
+                // Not shared yet, so setting these here can't race the queue.
                 dict.boost = Self.boosts()
                 dict.learnedPhrases = Self.phrases()
                 Self.dictionary = dict
                 self.dictionaryReady = true
-                if self.composer.isComposing { self.refreshCandidates() }
+                if self.composer.isComposing {
+                    self.composerChanged()
+                    self.refreshCandidates()
+                }
             }
         }
     }
@@ -615,7 +752,10 @@ final class Typist: ObservableObject {
             picks = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
         }
         Self.defaults.set(picks, forKey: Self.picksKey)
-        Self.dictionary?.boost[text] = Self.weight(picks[text] ?? 0)
+        let weight = Self.weight(picks[text] ?? 0)
+        if let dict = Self.dictionary {
+            Self.pinyinQueue.async { dict.boost[text] = weight }
+        }
     }
 
     /// Remembers that `pinyin` (as typed) meant `text`, so typing it again offers it first.
@@ -628,7 +768,9 @@ final class Typist: ObservableObject {
             for k in phrases.keys.shuffled().prefix(500) { phrases[k] = nil }
         }
         Self.defaults.set(phrases, forKey: Self.phrasesKey)
-        Self.dictionary?.learnedPhrases = phrases
+        if let dict = Self.dictionary {
+            Self.pinyinQueue.async { dict.learnedPhrases = phrases }
+        }
     }
 
     private static func phrases() -> [String: String] {
