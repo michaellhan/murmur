@@ -578,10 +578,11 @@ private final class KeyCap: UIView {
 }
 
 enum KeyColors {
-    static func letter(_ dark: Bool) -> UIColor { dark ? UIColor(white: 0.40, alpha: 1) : .white }
+    // Sampled from the system keyboard in sRGB (UIColor(white:) renders lighter than its value).
+    static func letter(_ dark: Bool) -> UIColor { dark ? UIColor(red: 0.332, green: 0.332, blue: 0.332, alpha: 1) : .white }
     /// Pressed keys.
     static func function(_ dark: Bool) -> UIColor {
-        dark ? UIColor(white: 0.27, alpha: 1) : UIColor(red: 0.80, green: 0.81, blue: 0.84, alpha: 1)
+        dark ? UIColor(red: 0.235, green: 0.235, blue: 0.235, alpha: 1) : UIColor(red: 0.80, green: 0.81, blue: 0.84, alpha: 1)
     }
 }
 

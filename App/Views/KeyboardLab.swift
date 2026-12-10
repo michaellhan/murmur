@@ -30,9 +30,9 @@ struct KeyboardLab: View {
                               returnLabel: "return", returnIsAction: false, showsGlobe: false, controller: nil)
                     .frame(height: KeyMetrics.total)
                     .background(Color(UIColor { $0.userInterfaceStyle == .dark
-                            ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) }))
+                            ? UIColor(red: 0.162, green: 0.162, blue: 0.162, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) }))
                 Color(UIColor { $0.userInterfaceStyle == .dark
-                        ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) })
+                        ? UIColor(red: 0.162, green: 0.162, blue: 0.162, alpha: 1) : UIColor(red: 0.89, green: 0.894, blue: 0.914, alpha: 1) })
                     .frame(height: CGFloat(UserDefaults.standard.double(forKey: "kbBottom").nonZero ?? 71 - KeyMetrics.keysBottom))
             }
         }
