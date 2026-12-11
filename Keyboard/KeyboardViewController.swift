@@ -134,6 +134,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         model.refreshGlobe()
+        model.typist.syncField()
         heightConstraint?.constant = Self.height(for: traitCollection)
     }
 

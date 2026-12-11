@@ -325,18 +325,30 @@ enum KeyMetrics {
 /// methods) only hears of it late or not at all. It dims while held, like a key.
 struct TapZone: UIViewRepresentable {
     var haptics = false
+    /// Every touch-down counts, however soon after the last (a key tapped quickly, like delete).
+    var everyTap = false
+    /// The finger lifted, or iOS took the touch away.
+    var release: (() -> Void)?
     let action: () -> Void
 
     func makeUIView(context: Context) -> TapZoneView { TapZoneView() }
 
     func updateUIView(_ view: TapZoneView, context: Context) {
         view.action = action
+        view.release = release
+        view.everyTap = everyTap
         view.haptics = haptics
+    }
+
+    static func dismantleUIView(_ view: TapZoneView, coordinator: ()) {
+        view.release?()
     }
 }
 
 final class TapZoneView: UIView {
     var action: (() -> Void)?
+    var release: (() -> Void)?
+    var everyTap = false
     var haptics = false
     private let feedback = UIImpactFeedbackGenerator(style: .light)
     private var lastFired: TimeInterval = 0
@@ -346,7 +358,10 @@ final class TapZoneView: UIView {
         backgroundColor = UIColor(white: 0, alpha: 0.001) // hit-testable but invisible
         let down = TouchDown(target: nil, action: nil)
         down.onDown = { [weak self] in self?.fire() }
-        down.onUp = { [weak self] in self?.backgroundColor = UIColor(white: 0, alpha: 0.001) }
+        down.onUp = { [weak self] in
+            self?.backgroundColor = UIColor(white: 0, alpha: 0.001)
+            self?.release?()
+        }
         addGestureRecognizer(down)
     }
 
@@ -355,7 +370,7 @@ final class TapZoneView: UIView {
     private func fire() {
         // One finger, one tap: a second finger or a bounce within 0.35 s isn't another tap.
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastFired > 0.35 else { return }
+        guard everyTap || now - lastFired > 0.35 else { return }
         lastFired = now
         backgroundColor = UIColor.label.withAlphaComponent(0.06)
         if haptics { feedback.impactOccurred(intensity: 0.7) }

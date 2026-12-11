@@ -549,6 +549,42 @@ private final class LabModel: ObservableObject {
         await check("space's ends stay put, and return's first points type space", "a a a\n")
         keys.debugSetAim(nil)
 
+        // A thumb already on the space bar when an apostrophe brings the letters back (the
+        // layout is rebuilt under it) still types its space.
+        await tap("123")
+        await pause(120)
+        finger = down(centre("'"))
+        await pause(20)
+        thumb = down(centre("space"))
+        await pause(120)
+        up(thumb)
+        up(finger)
+        await check("a thumb on space keeps its space when the letters come back", "' ")
+
+        // However far the learned aim pulls, a tap on the middle of a drawn key types that key.
+        var pull = TouchBias()
+        pull.keys = ["o": .init(dx: -19, dy: 0, count: 1_000_000)]
+        keys.debugSetAim(pull)
+        let ko = frame("o")
+        await tap(CGPoint(x: ko.midX + 7, y: ko.midY))
+        await tap(CGPoint(x: ko.midX + 14, y: ko.midY))
+        await check("the middle of a drawn key types it whatever the aim; its edge follows the aim", "op")
+        keys.debugSetAim(nil)
+
+        // An accent picked from a key reached by sliding off 123 goes back to the letters.
+        f = down(centre("123"))
+        await pause(120)
+        let dash = frame("-")
+        move(f, CGPoint(x: dash.midX, y: dash.midY))
+        await pause(600)
+        move(f, CGPoint(x: dash.midX + 4, y: dash.midY - 2))
+        move(f, CGPoint(x: dash.midX + max(dash.width, 30), y: dash.midY - 50))
+        await pause(20)
+        up(f)
+        await pause(120)
+        await tap("a")
+        await check("an accent picked after sliding off 123 comes back to the letters", "\u{2014}a")
+
         finish()
     }
 

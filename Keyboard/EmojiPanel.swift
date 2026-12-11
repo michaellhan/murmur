@@ -63,6 +63,7 @@ struct EmojiPanel: View {
     @State private var sections = EmojiCatalog.sections()
     @State private var current = 0
     @State private var jump: String?
+    @State private var deleting = HeldRepeat()
 
     private let rowsCount = 5
 
@@ -163,21 +164,57 @@ struct EmojiPanel: View {
                 .accessibilityLabel(section.name)
             }
 
-            Button {
-                UIDevice.current.playInputClick()
-                typist.key(.delete)
-            } label: {
-                Image(systemName: "delete.left")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.primary)
-                    .frame(width: 48, height: 34)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Delete")
+            // Deletes on touch-down and keeps deleting while held, as the key grid's delete does.
+            Image(systemName: "delete.left")
+                .font(.system(size: 18))
+                .foregroundStyle(.primary)
+                .frame(width: 48, height: 34)
+                .overlay {
+                    TapZone(everyTap: true, release: { deleting.stop() }) {
+                        deleting.start { typist.key(.delete) }
+                    }
+                }
+                .onDisappear { deleting.stop() }
+                .accessibilityElement()
+                .accessibilityLabel("Delete")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { typist.key(.delete) }
         }
         .padding(.horizontal, 4)
         .padding(.bottom, 4)
+    }
+}
+
+/// A key that acts on touch-down and repeats while held (delete): once, then after 0.45 s
+/// every 0.085 s, clicking each time, until `stop`. It stops by itself after 300 repeats, so a
+/// lift that never arrives can't keep deleting.
+final class HeldRepeat {
+    private var timer: Timer?
+    private var count = 0
+
+    func start(_ action: @escaping () -> Void) {
+        stop()
+        UIDevice.current.playInputClick()
+        action()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
+            self?.again(action)
+        }
+    }
+
+    private func again(_ action: @escaping () -> Void) {
+        count += 1
+        guard count <= 300 else { return stop() }
+        UIDevice.current.playInputClick()
+        action()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: false) { [weak self] _ in
+            self?.again(action)
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        count = 0
     }
 }
 

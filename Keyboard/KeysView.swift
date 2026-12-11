@@ -201,9 +201,23 @@ final class KeysView: UIView {
                 DispatchQueue.main.async { events.shiftHeld(false) }
                 continue
             }
-            if was == .space { continue }
             let point = aim(t.at)
             guard let drawn = key(at: point) else { continue }
+            if case .normal = t.origin, let was, was == .space || was == .ret {
+                // Space or return still under the finger (the letter after an apostrophe on the
+                // numbers layer brings the letters back while a thumb is already on the bar): it
+                // is typed on lift as usual. A thumb steering the cursor lets go.
+                guard rows[drawn.row][drawn.col].kind == was, !t.dragging else { continue }
+                if was == .space { t.holdTimer = cursorTimer(for: id) }
+                t.row = drawn.row
+                t.col = drawn.col
+                t.drawnRow = drawn.row
+                t.drawnCol = drawn.col
+                tracked[id] = t
+                setPressed(t.row, t.col, true)
+                continue
+            }
+            if was == .space { continue }
             var place = drawn
             if case .normal = t.origin {
                 guard case .char = was else { continue }
@@ -263,8 +277,32 @@ final class KeysView: UIView {
     /// from taps in portrait, so it is used only there.
     private func aim(_ raw: CGPoint) -> CGPoint {
         let c = miss(at: raw)
-        applied = c
-        return CGPoint(x: raw.x - c.width, y: raw.y - c.height)
+        var point = CGPoint(x: raw.x - c.width, y: raw.y - c.height)
+        // A tap on the middle of a drawn key types that key, whatever has been learned. (Measured
+        // from this user's stored aim, 2026-12-11: without this, 11% of the middle half of o typed
+        // p. Nearer a key's edges the learned aim still decides.)
+        if let core = core(at: raw) {
+            point.x = min(max(point.x, core.minX), core.maxX)
+            point.y = min(max(point.y, core.minY), core.maxY)
+        }
+        applied = CGSize(width: raw.x - point.x, height: raw.y - point.y)
+        return point
+    }
+
+    /// The middle half (across and down) of the key drawn under `raw`, if the tap is inside it.
+    private func core(at raw: CGPoint) -> CGRect? {
+        guard caps.count == rows.count else { return nil }
+        for (r, row) in caps.enumerated() {
+            guard let y = row.first?.frame, raw.y >= y.minY, raw.y <= y.maxY else { continue }
+            for (c, cap) in row.enumerated() where !rows[r][c].isSpacer {
+                let f = cap.frame
+                guard raw.x >= f.minX, raw.x <= f.maxX else { continue }
+                let core = f.insetBy(dx: f.width / 4, dy: f.height / 4)
+                return core.contains(raw) ? core : nil
+            }
+            return nil
+        }
+        return nil
     }
 
     /// What the last `aim` took off its tap (read when placing the edge above the bottom row).
@@ -397,6 +435,12 @@ final class KeysView: UIView {
     /// Whichever hears of a touch first owns it to the end; the others leave it alone.
     enum TouchSource { case recognizer, root, view }
     private var owners: [ObjectIdentifier: TouchSource] = [:]
+    /// Touches that have ended: by which route, and the touch's own time stamp then. The view's
+    /// touch methods can be told of a tap only after it is over (the system holds touches back
+    /// from views, not from recognizers, while it rules out a swipe), by which time the
+    /// recognizer has typed it; hearing of it again must not type it twice. A new finger in a
+    /// reused touch object has a later time stamp, so it is never mistaken for one.
+    private var finished: [ObjectIdentifier: (source: TouchSource, stamp: TimeInterval)] = [:]
 
     func began(_ touches: Set<UITouch>, from source: TouchSource) {
         // iOS reuses touch objects. A source never reports the start of the same touch twice, so
@@ -411,7 +455,15 @@ final class KeysView: UIView {
                 commit(old)
             }
         }
-        let fresh = touches.filter { owners[ObjectIdentifier($0)] == nil }
+        let fresh = touches.filter { touch in
+            let id = ObjectIdentifier(touch)
+            guard owners[id] == nil else { return false }
+            if let done = finished[id], done.source != source, touch.timestamp <= done.stamp {
+                stats.replayed += 1
+                return false
+            }
+            return true
+        }
         guard !fresh.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         for touch in fresh {
@@ -433,6 +485,7 @@ final class KeysView: UIView {
     func ended(_ touches: Set<UITouch>, from source: TouchSource) {
         for touch in touches where owners[ObjectIdentifier(touch)] == source {
             owners[ObjectIdentifier(touch)] = nil
+            finished[ObjectIdentifier(touch)] = (source, touch.timestamp)
             touchEnded(ObjectIdentifier(touch))
         }
     }
@@ -440,6 +493,7 @@ final class KeysView: UIView {
     func cancelled(_ touches: Set<UITouch>, from source: TouchSource) {
         for touch in touches where owners[ObjectIdentifier(touch)] == source {
             owners[ObjectIdentifier(touch)] = nil
+            finished[ObjectIdentifier(touch)] = (source, touch.timestamp)
             touchCancelled(ObjectIdentifier(touch))
         }
     }
@@ -532,9 +586,7 @@ final class KeysView: UIView {
                 t.holdTimer = alternatesTimer(for: id)
             case .space:
                 // Held still, the space bar becomes a trackpad for the cursor, as Apple's does.
-                t.holdTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
-                    self?.startCursor(for: id)
-                }
+                t.holdTimer = cursorTimer(for: id)
             default:
                 break
             }
@@ -669,7 +721,10 @@ final class KeysView: UIView {
             alternates.isHidden = true
             // Lifted without sliding to an accent: the plain key, as if the popup never opened.
             if let choice = alternates.selected {
+                lastTyped = nil
                 events.key(.char(choice))
+                // Reached by sliding off 123: back to the letters, like any key typed that way.
+                if case .layer(let back) = t.origin { events.key(.layer(back)) }
                 return
             }
         }
@@ -936,6 +991,12 @@ final class KeysView: UIView {
 
     // MARK: Space bar as a trackpad
 
+    private func cursorTimer(for id: ObjectIdentifier) -> Timer {
+        Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            self?.startCursor(for: id)
+        }
+    }
+
     private func startCursor(for id: ObjectIdentifier) {
         guard var t = tracked[id], spec(t)?.kind == .space, !t.dragging else { return }
         t.dragging = true
@@ -1005,6 +1066,9 @@ final class KeysView: UIView {
     /// Letters every 0.085 s, then after about 1.7 s, whole words every 0.25 s.
     private func repeatDelete() {
         deleteCount += 1
+        // Each repeat clicks and taps, as on the system keyboard.
+        UIDevice.current.playInputClick()
+        if haptics { feedback.impactOccurred(intensity: 0.7) }
         if deleteCount > 15 {
             events.deleteWord()
             deleteTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in self?.repeatDelete() }

@@ -114,6 +114,9 @@ public struct TypingStats: Codable, Equatable, Sendable {
     public var staleTouches = 0
     /// Touches in the bar just above the top row (not on the keys at all).
     public var barTouches = 0
+    /// Taps that were reported a second time, after they had ended, by another route (and were
+    /// not typed twice).
+    public var replayed = 0
 
     public init() {}
 
@@ -137,6 +140,7 @@ public struct TypingStats: Codable, Equatable, Sendable {
         aim = v(.aim, TouchBias())
         cancelled = v(.cancelled, 0); cancelledTyped = v(.cancelledTyped, 0)
         staleTouches = v(.staleTouches, 0); barTouches = v(.barTouches, 0)
+        replayed = v(.replayed, 0)
     }
 
     public mutating func noteDelivery(ms: Double, edge isEdge: Bool, viaRecognizer recognizer: Bool) {
@@ -170,6 +174,7 @@ public struct TypingStats: Codable, Equatable, Sendable {
         cancelledTyped += other.cancelledTyped
         staleTouches += other.staleTouches
         barTouches += other.barTouches
+        replayed += other.replayed
         edge.add(other.edge)
         if across.count == other.across.count { for i in across.indices { across[i] += other.across[i] } }
         middle.add(other.middle)

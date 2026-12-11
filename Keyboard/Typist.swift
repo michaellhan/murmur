@@ -110,17 +110,27 @@ final class Typist: ObservableObject {
         return available.contains("en_US") ? "en_US" : (preferred ?? "en_US")
     }()
 
-    var keyboardType: UIKeyboardType { proxy?.keyboardType ?? .default }
+    /// The kind of field being typed in. Published, because the bottom row depends on it and
+    /// another field can take over while the keyboard stays up (name, then email, in a form):
+    /// nothing else changes then, and the keys would keep the first field's row.
+    @Published private(set) var keyboardType: UIKeyboardType = .default
+
+    /// The layer a field of this kind starts on.
+    private static func startLayer(for type: UIKeyboardType) -> KeyLayer {
+        switch type {
+        case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation:
+            return .numbers
+        default:
+            return .letters
+        }
+    }
 
     // MARK: Lifecycle
 
     func appear() {
-        switch keyboardType {
-        case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation:
-            layer = .numbers
-        default:
-            layer = .letters
-        }
+        let type = target.keyboardType
+        if type != keyboardType { keyboardType = type }
+        layer = Self.startLayer(for: type)
         composer.reset()
         candidates = []
         candidatesExpanded = false
@@ -135,8 +145,29 @@ final class Typist: ObservableObject {
 
     /// The text field changed under us (cursor moved, field switched).
     func textDidChange() {
+        syncField()
         guard !composer.isComposing else { return }
         refreshContext()
+    }
+
+    /// Picks up the kind of field being typed in, if it has changed. Called when the text
+    /// changes and when the keyboard lays out (the field isn't always known when it appears).
+    func syncField() {
+        let type = target.keyboardType
+        if type != keyboardType {
+            // A different kind of field: its own bottom row, starting on its own layer. Pinyin
+            // still being composed belonged to the field that was left; it is dropped, as when
+            // the keyboard appears.
+            if composer.isComposing {
+                composer.reset()
+                candidateGeneration += 1
+                candidates = []
+                candidatesExpanded = false
+            }
+            keyboardType = type
+            let start = Self.startLayer(for: type)
+            if layer != start { layer = start }
+        }
     }
 
     // MARK: Keys
@@ -567,8 +598,10 @@ final class Typist: ObservableObject {
         let before = proxy?.documentContextBeforeInput ?? ""
         var word = ""
         for ch in before.reversed() {
-            guard ch.isLetter || ch == "'" else { break }
-            word.insert(ch, at: word.startIndex)
+            // A curly apostrophe (as Apple's keyboard types it) is part of the word too: without
+            // it a word like don't read as just "t", and a picked suggestion replaced only that.
+            guard ch.isLetter || ch == "'" || ch == "\u{2019}" else { break }
+            word.insert(ch == "\u{2019}" ? "'" : ch, at: word.startIndex)
         }
         while word.hasPrefix("'") { word.removeFirst() }
         return word
