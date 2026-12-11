@@ -88,6 +88,9 @@ final class AudioCapture {
         let session = AVAudioSession.sharedInstance()
         // mixWithOthers: don't stop the user's music or podcast just because Murmur is ready.
         try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+        // iOS mutes haptics and system sounds while an app records unless it opts out; with the
+        // mic kept on through a session that silenced the keyboard's taps the whole time.
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         // iOS mutes haptics (keyboard taps included) and system sounds while an app records.
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try session.setActive(true)
