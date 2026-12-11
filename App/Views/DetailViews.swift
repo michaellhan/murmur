@@ -110,6 +110,8 @@ struct SettingsView: View {
                     Text("10 min").tag(10)
                     Text("30 min").tag(30)
                     Text("1 hour").tag(60)
+                    Text("2 hours").tag(120)
+                    Text("4 hours").tag(240)
                 }
                 Picker("Model", selection: $engine.settings.modelChoice) {
                     Text("Auto").tag(ModelChoice.auto)
