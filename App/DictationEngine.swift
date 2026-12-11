@@ -57,6 +57,9 @@ final class DictationEngine: ObservableObject {
     private let transcriber = Transcriber()
 
     private var confirmer = StreamingConfirmer()
+    private let trace = DictationTrace()
+    /// How long the keyboard's latest command took to reach the app, for the trace.
+    private var commandAgeMs: Double?
     private var language: String?
     private var utteranceStart = Date()
     private var loopTask: Task<Void, Never>?
@@ -420,12 +423,17 @@ final class DictationEngine: ObservableObject {
         guard !starting, phase == .idle || phase == .live else { return }
         starting = true
         defer { starting = false }
+        trace.begin(commandAgeMs: commandAgeMs)
+        commandAgeMs = nil
         guard await startSession() else { return }
+        trace.mark("sessionMs")
         guard phase == .live else { return }
         if !capture.isRunning {
             buffer.clearPreroll()
+            trace.set("micWasOff", true)
             do {
                 try capture.start()
+                trace.mark("micMs")
             } catch {
                 // iOS refused the mic from the background. End the session so the keyboard
                 // opens the app, where starting it is always allowed.
@@ -445,6 +453,7 @@ final class DictationEngine: ObservableObject {
         currentFinal = nil
         errorMessage = nil
         phase = .recording
+        trace.mark("recordingMs")
         extendSession()
         publish()
         loopTask = Task { [weak self] in await self?.streamLoop(gen) }
@@ -453,6 +462,9 @@ final class DictationEngine: ObservableObject {
     func stopDictation() async {
         guard phase == .recording else { return }
         let gen = generation
+        trace.mark("stopMs")
+        if let commandAgeMs { trace.set("stopCmdAgeMs", commandAgeMs.rounded()) }
+        commandAgeMs = nil
         phase = .finishing
         publish()
         buffer.end()
@@ -463,6 +475,7 @@ final class DictationEngine: ObservableObject {
         loopTask = nil
         await loop?.value
         guard gen == generation else { return }
+        trace.mark("loopDoneMs")
 
         // First-run case: you stopped before the model finished loading. Wait for it.
         let waitStart = Date()
@@ -475,6 +488,7 @@ final class DictationEngine: ObservableObject {
 
         let passText = await runPass(final: true, gen: gen)
         guard gen == generation else { return }
+        trace.mark("finalPassMs")
         let raw = passText ?? confirmer.confirmedText
         let peak = AudioLevels.peakRMS(buffer.all())
         var text = peak < AudioLevels.speechRMS ? "" : Hallucination.filterFinal(raw, peakRMS: peak)
@@ -486,6 +500,7 @@ final class DictationEngine: ObservableObject {
             let cleaned = await CleanupClient.clean(text, settings: settings)
             guard gen == generation else { return }
             if let cleaned { finalText = ChineseText.normalize(cleaned, to: settings.chineseScript) }
+            trace.mark("cleanedMs")
         }
 
         let final = FinalText(text: finalText)
@@ -500,6 +515,7 @@ final class DictationEngine: ObservableObject {
         phase = capture.isReady ? .live : .idle
         extendSession()
         publish()
+        trace.finish(text: finalText, raw: text, language: language, audio: buffer.all())
     }
 
     func cancelDictation() {
@@ -548,6 +564,7 @@ final class DictationEngine: ObservableObject {
                 partialStable = LyricSplit.stableCount(previous: partialText, current: next)
                 partialText = next
                 publish()
+                trace.partial(next)
             }
         }
     }
@@ -563,9 +580,11 @@ final class DictationEngine: ObservableObject {
             let head = buffer.slice(from: 0, limit: 16_000 * 30)
             let hasSpeech = head.count >= 16_000 && AudioLevels.peakRMS(head) >= AudioLevels.speechRMS
             guard hasSpeech || final else { return nil }
+            let detectStart = CACurrentMediaTime()
             do {
                 let probs = try await transcriber.detectLanguage(head)
                 guard gen == generation else { return nil }
+                trace.pass("language", audioSeconds: Double(head.count) / 16_000, startedAt: detectStart, chars: 0, confirmedSeconds: 0)
                 language = LanguagePicker.pick(mode: .auto, probabilities: probs)
             } catch {
                 guard gen == generation else { return nil }
@@ -590,12 +609,20 @@ final class DictationEngine: ObservableObject {
                                           vocabulary: settings.vocabulary,
                                           audioSeconds: Float(audio.count) / 16_000) ?? ""
 
+        let passStart = CACurrentMediaTime()
         do {
             let segments = try await transcriber.transcribe(audio, language: language, prompt: prompt.isEmpty ? nil : prompt)
             guard gen == generation, confirmer.confirmedSamples == start else { return nil }
-            if final { return confirmer.finish(with: segments) }
-            confirmer.update(with: segments, windowSamples: audio.count)
-            return confirmer.currentText
+            let text: String
+            if final {
+                text = confirmer.finish(with: segments)
+            } else {
+                confirmer.update(with: segments, windowSamples: audio.count)
+                text = confirmer.currentText
+            }
+            trace.pass(final ? "final" : "stream", audioSeconds: Double(audio.count) / 16_000, startedAt: passStart,
+                       chars: text.count, confirmedSeconds: Double(start) / 16_000)
+            return text
         } catch {
             guard gen == generation else { return nil }
             if !(error is CancellationError) {
@@ -612,6 +639,7 @@ final class DictationEngine: ObservableObject {
         lastCommandID = cmd.id
         // Ignore commands left over from long ago (e.g. written before the app was killed).
         guard Date().timeIntervalSince(cmd.sentAt) < 15 else { return }
+        commandAgeMs = Date().timeIntervalSince(cmd.sentAt) * 1000
         switch cmd.command {
         case .start: Task { await startDictation() }
         case .stop: Task { await stopDictation() }

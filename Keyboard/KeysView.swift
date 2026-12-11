@@ -108,6 +108,8 @@ final class KeysView: UIView {
         /// 123 / #+= held while another finger typed a key: letting go returns to the old layer.
         var chorded = false
         var downAt = CACurrentMediaTime()
+        /// Fingers already down when this one landed (for the tap log).
+        var others = 0
         var holdTimer: Timer?
         var showingAlternates = false
         /// Accent popup: where the finger was when it opened, and whether it has slid since
@@ -556,6 +558,7 @@ final class KeysView: UIView {
             UIDevice.current.playInputClick()
             if haptics { feedback.impactOccurred(intensity: 0.7) }
             var t = Tracked(row: r, col: c, drawnRow: drawn.row, drawnCol: drawn.col, start: raw, anchorX: raw.x, lastX: raw.x)
+            t.others = tracked.count
             switch spec.kind {
             case .shift:
                 events.key(.shift)
@@ -572,6 +575,7 @@ final class KeysView: UIView {
                     stats.noteDeleted(cell: last.cell)
                 }
                 lastTyped = nil
+                logTap("delete", t)
                 events.key(.delete)
                 startDeleteRepeat()
             case .layer(let target) where target != .letters || labels.layer != .letters:
@@ -784,6 +788,11 @@ final class KeysView: UIView {
 
     private func count(_ t: Tracked, _ kind: KeyKind) {
         switch kind {
+        case .char(let s): logTap(s, t)
+        case .space: logTap("space", t)
+        default: logTap("other", t)
+        }
+        switch kind {
         case .char(let s) where labels.layer == .letters && s.count == 1 && s.first!.isASCII && s.first!.isLetter:
             let leaned = !t.moved && (t.row, t.col) != (t.drawnRow, t.drawnCol)
             stats.letters += 1
@@ -813,8 +822,53 @@ final class KeysView: UIView {
         return cell
     }
 
+    // MARK: Tap log (debug builds)
+
+    // One line per key in taps.tsv beside the stats file: where the finger landed against the
+    // key it typed, how long it was down and what it typed, so misses (a letter, a delete, then
+    // the letter beside it) can be studied offline. It holds what was typed, so release builds
+    // leave it out. Columns: time, key, x, y, key middle x, y, key width, height, row, col,
+    // leaned, moved, drifted, held ms, fingers already down, keyboard width.
+    #if DEBUG
+    private var tapLines: [String] = []
+    #endif
+
+    private func logTap(_ what: String, _ t: Tracked) {
+        #if DEBUG
+        guard statsURL != nil else { return }
+        var f = CGRect.zero
+        if t.row < caps.count, t.col < caps[t.row].count { f = caps[t.row][t.col].frame }
+        let leaned = !t.moved && (t.row, t.col) != (t.drawnRow, t.drawnCol)
+        let numbers = String(format: "%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%d\t%d\t%d\t%d\t%d\t%.0f\t%d\t%.0f",
+                             t.start.x, t.start.y, f.midX, f.midY, f.width, f.height, t.row, t.col,
+                             leaned ? 1 : 0, t.moved ? 1 : 0, t.drifted ? 1 : 0,
+                             (CACurrentMediaTime() - t.downAt) * 1000, t.others, bounds.width)
+        tapLines.append(String(format: "%.3f", Date().timeIntervalSince1970) + "\t" + what + "\t" + numbers)
+        #endif
+    }
+
+    private func flushTaps() {
+        #if DEBUG
+        guard let dir = statsURL?.deletingLastPathComponent(), !tapLines.isEmpty else { return }
+        let url = dir.appendingPathComponent("taps.tsv")
+        let data = Data((tapLines.joined(separator: "\n") + "\n").utf8)
+        tapLines.removeAll()
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 4_000_000 {
+            let old = dir.appendingPathComponent("taps.old.tsv")
+            try? FileManager.default.removeItem(at: old)
+            try? FileManager.default.moveItem(at: url, to: old)
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile(); handle.write(data); try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+        #endif
+    }
+
     private func saveStats() {
         unsavedKeys = 0
+        flushTaps()
         guard let url = statsURL, stats != TypingStats() else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601

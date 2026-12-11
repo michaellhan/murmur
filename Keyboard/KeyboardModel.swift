@@ -51,7 +51,8 @@ final class KeyboardModel: ObservableObject {
     var proxy: UITextDocumentProxy? { controller?.textDocumentProxy }
     var inputController: UIInputViewController? { controller }
     /// Typing numbers (counts and timings, never text) go in the shared folder, where they can
-    /// be read off the phone when the keyboard feels wrong.
+    /// be read off the phone when the keyboard feels wrong. Debug builds also keep a tap log
+    /// beside it (taps.tsv, see `KeysView.logTap`), which does hold the keys typed.
     /// (In the group's Library folder: the only part of it developer tools can copy off the phone.)
     var statsURL: URL? {
         store?.directory.deletingLastPathComponent().appendingPathComponent("Library/kbstats.json")
