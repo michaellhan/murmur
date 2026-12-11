@@ -106,6 +106,15 @@ private struct FocusedSecureField: UIViewRepresentable {
     func updateUIView(_ view: UITextField, context: Context) {}
 
     final class AutoFocusField: UITextField {
+        /// On `-demo kb-ext`, ask for Murmur's keyboard by name (otherwise iOS shows whichever
+        /// keyboard was used last).
+        override var textInputMode: UITextInputMode? {
+            guard UserDefaults.standard.string(forKey: "demo") == "kb-ext" else { return super.textInputMode }
+            return UITextInputMode.activeInputModes.first {
+                ($0.value(forKey: "identifier") as? String)?.contains("murmur") == true
+            } ?? super.textInputMode
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window != nil else { return }

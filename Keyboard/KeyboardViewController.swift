@@ -54,7 +54,10 @@ final class KeyboardViewController: UIInputViewController {
         deliverEdgeTouchesAtOnce()
         listenAtTheWindow()
         #if DEBUG
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.writeTouchDiagnostics() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.writeTouchDiagnostics()
+            self?.writeHostDiagnostics()
+        }
         #endif
     }
 
@@ -85,6 +88,13 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     #if DEBUG
+    /// Where UIKit keeps the host app's id on this iOS (for the jump back after the mic starts).
+    private func writeHostDiagnostics() {
+        guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: MurmurIDs.appGroup) else { return }
+        let lines = HostApp.inspect(self).lines
+        try? lines.joined(separator: "\n").write(to: group.appendingPathComponent("Library/kbhost.txt"), atomically: true, encoding: .utf8)
+    }
+
     /// What the phone does with touches near the edges, written where it can be copied off
     /// (the group's Library folder): which view each point goes to, and the gesture recognizers
     /// above the keys. No text, nothing about what was typed.
@@ -147,6 +157,13 @@ final class KeyboardViewController: UIInputViewController {
         super.textDidChange(textInput)
         model.refreshReturnKey()
         model.typist.textDidChange()
+        model.textChanged()
+    }
+
+    /// Opens the app to start dictating, telling it which app to send you back to.
+    func openAppToDictate() {
+        let host = HostApp.find(for: self)
+        openApp(MurmurIDs.dictateURL(returningTo: host.id, pid: host.pid))
     }
 
     /// Keyboards can't call UIApplication.open directly. The extension's own application

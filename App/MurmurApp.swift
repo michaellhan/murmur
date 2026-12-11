@@ -8,6 +8,12 @@ struct MurmurApp: App {
     #endif
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        #if DEBUG
+        if let id = UserDefaults.standard.string(forKey: "returnTest") { AppReturn.selfTest(id) }
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             #if DEBUG

@@ -341,3 +341,29 @@ final class LyricSplitTests: XCTestCase {
         XCTAssertEqual(n, 6)
     }
 }
+
+final class ReturnURLTests: XCTestCase {
+    func testDictateURLCarriesTheAppToGoBackTo() {
+        let url = MurmurIDs.dictateURL(returningTo: "com.apple.MobileSMS")
+        XCTAssertEqual(url.host, "dictate")
+        XCTAssertEqual(MurmurIDs.returnBundleID(in: url), "com.apple.MobileSMS")
+    }
+
+    func testNoAppMeansThePlainURL() {
+        XCTAssertEqual(MurmurIDs.dictateURL(returningTo: nil), MurmurIDs.dictateURL)
+        XCTAssertEqual(MurmurIDs.dictateURL(returningTo: ""), MurmurIDs.dictateURL)
+        XCTAssertNil(MurmurIDs.returnBundleID(in: MurmurIDs.dictateURL))
+    }
+
+    func testProcessIDTravelsToo() {
+        let url = MurmurIDs.dictateURL(returningTo: nil, pid: 24122)
+        XCTAssertNil(MurmurIDs.returnBundleID(in: url))
+        XCTAssertEqual(MurmurIDs.returnPID(in: url), 24122)
+        XCTAssertNil(MurmurIDs.returnPID(in: MurmurIDs.dictateURL))
+        XCTAssertEqual(MurmurIDs.dictateURL(returningTo: nil, pid: 0), MurmurIDs.dictateURL)
+    }
+
+    func testNeverGoesBackToMurmurItself() {
+        XCTAssertNil(MurmurIDs.returnBundleID(in: MurmurIDs.dictateURL(returningTo: "com.mhan.murmur")))
+    }
+}

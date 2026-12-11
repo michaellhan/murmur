@@ -215,7 +215,33 @@ final class DictationEngine: ObservableObject {
         guard url.scheme == MurmurIDs.urlScheme else { return }
         if url.host == "dictate" {
             launchedFromKeyboard = true
-            Task { await startDictation() }
+            let returnTo = MurmurIDs.returnBundleID(in: url)
+            let returnPID = MurmurIDs.returnPID(in: url)
+            Task {
+                await startDictation()
+                // Mic on: straight back to the app you were typing in. If iOS won't, the
+                // banner and the "◀ App" corner are still there.
+                let went = phase == .recording && AppReturn.back(to: returnTo, pid: returnPID)
+                if went { launchedFromKeyboard = false }
+                #if DEBUG
+                // What the jump back did, in Documents/return.txt (no text, just the route).
+                let started = phase == .recording
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    let state = UIApplication.shared.applicationState
+                    let line = "\(Date()) url \(url.absoluteString) recording \(started) went \(went) "
+                        + "then \(state == .active ? "still in Murmur" : "left Murmur")\n"
+                    let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                        .appendingPathComponent("return.txt")
+                    if let handle = try? FileHandle(forWritingTo: file) {
+                        handle.seekToEndOfFile()
+                        handle.write(Data(line.utf8))
+                        try? handle.close()
+                    } else {
+                        try? line.write(to: file, atomically: true, encoding: .utf8)
+                    }
+                }
+                #endif
+            }
         }
     }
 
@@ -510,6 +536,9 @@ final class DictationEngine: ObservableObject {
         case .start: Task { await startDictation() }
         case .stop: Task { await stopDictation() }
         case .cancel: cancelDictation()
+        case .end:
+            // Sent: mic off until the next dictation. Not if a new one has already begun.
+            if phase == .live { endSession() }
         }
     }
 

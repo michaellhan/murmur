@@ -7,6 +7,32 @@ public enum MurmurIDs {
     /// Opening this URL launches the app and starts dictating right away.
     public static let dictateURL = URL(string: "murmur://dictate")!
 
+    /// The dictate URL, naming the app to go straight back to once the mic is on.
+    /// `pid` is the app's process id, for when the keyboard couldn't name the app (iOS 27).
+    public static func dictateURL(returningTo bundleID: String?, pid: Int32? = nil) -> URL {
+        var items: [URLQueryItem] = []
+        if let bundleID, !bundleID.isEmpty { items.append(URLQueryItem(name: "return", value: bundleID)) }
+        if let pid, pid > 0 { items.append(URLQueryItem(name: "pid", value: String(pid))) }
+        guard !items.isEmpty, var parts = URLComponents(url: dictateURL, resolvingAgainstBaseURL: false) else { return dictateURL }
+        parts.queryItems = items
+        return parts.url ?? dictateURL
+    }
+
+    /// The process id of the app to go back to, from a dictate URL.
+    public static func returnPID(in url: URL) -> Int32? {
+        let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name == "pid" }?.value
+        return value.flatMap { Int32($0) }.flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    /// The app to go back to, from a dictate URL (nil if it names none, or names Murmur).
+    public static func returnBundleID(in url: URL) -> String? {
+        let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name == "return" }?.value
+        guard let id, !id.isEmpty, !id.hasPrefix("com.mhan.murmur") else { return nil }
+        return id
+    }
+
     /// Darwin notification posted by the keyboard after it writes command.json.
     public static let commandNotification = "com.mhan.murmur.command"
     /// Darwin notification posted by the app after it writes state.json.
@@ -87,6 +113,8 @@ public struct SharedState: Codable, Equatable, Sendable {
 
 public enum Command: String, Codable, Sendable {
     case start, stop, cancel
+    /// The message was sent: turn the mic off and end the session (if nothing is being said).
+    case end
 }
 
 /// Written by the keyboard to command.json; read by the app.

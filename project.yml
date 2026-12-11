@@ -37,6 +37,7 @@ targets:
       - Keyboard/TypingSurface.swift
       - Keyboard/EmojiPanel.swift
       - Keyboard/NextWords.swift
+      - Keyboard/ProcessIdentity.swift
       - Keyboard/Resources
     dependencies:
       - target: MurmurKeyboard

@@ -25,6 +25,8 @@ final class KeyboardModel: ObservableObject {
     private var awaitingFinal = false
     /// Press return after inserting the final text (stop and send).
     private var sendOnFinal = false
+    /// Dictated words went into this field and haven't been sent yet.
+    private var dictatedHere = false
 
     let typist: Typist
 
@@ -33,6 +35,7 @@ final class KeyboardModel: ObservableObject {
         typist = Typist(target: ProxyTarget(controller: controller), lexiconFrom: controller)
         typist.onModeChange = { [weak self] mode in self?.typingModeChanged(mode) }
         typist.onMic = { [weak self] in self?.micTapped() }
+        typist.onReturn = { [weak self] in self?.returnTyped() }
     }
 
     /// Dictation follows 中/EN, unless it is on Auto (which already handles both).
@@ -117,13 +120,14 @@ final class KeyboardModel: ObservableObject {
             let caughtUp = (pending == .start && effective == .recording)
                 || (pending == .stop && effective != .recording)
                 || (pending == .cancel && effective != .recording && effective != .finishing)
+                || (pending == .end && effective == .idle)
             if caughtUp { self.pending = nil }
             if pending == .start, effective == .idle {
                 // The app couldn't turn the mic on from the background (or iOS closed it):
                 // open it, where starting is always allowed, rather than leave the tap dead.
                 self.pending = nil
                 awaitingFinal = true
-                controller?.openApp(MurmurIDs.dictateURL)
+                controller?.openAppToDictate()
             }
         }
         // Assign only on change: every @Published write redraws the whole keyboard, and this
@@ -140,8 +144,11 @@ final class KeyboardModel: ObservableObject {
         if let final = state.final, final.id != lastHandledFinal {
             lastHandledFinal = final.id
             if awaitingFinal {
-                insert(final.text)
-                if sendOnFinal { proxy?.insertText("\n") }
+                if insert(final.text) { dictatedHere = true }
+                if sendOnFinal {
+                    proxy?.insertText("\n")
+                    messageSent()
+                }
             }
             awaitingFinal = false
             sendOnFinal = false
@@ -158,11 +165,35 @@ final class KeyboardModel: ObservableObject {
         switch MicButtonPolicy.action(for: store.state) {
         case .openApp:
             awaitingFinal = true
-            controller?.openApp(MurmurIDs.dictateURL)
+            controller?.openAppToDictate()
         case .send(let command):
             send(command)
             awaitingFinal = true
         }
+    }
+
+    // MARK: Message sent: mic off
+
+    /// The message went out: turn the mic off rather than leave it live for the rest of the
+    /// session. The next mic tap opens the app again, which sends you straight back.
+    private func messageSent() {
+        dictatedHere = false
+        guard let store, store.state.effectivePhase() == .live else { return }
+        send(.end)
+    }
+
+    /// Return in a field where return sends (send, go, search…) counts as sending.
+    private func returnTyped() {
+        guard dictatedHere || store?.state.effectivePhase() == .live else { return }
+        if proxy?.returnKeyType == .send || returnIsAction { messageSent() }
+    }
+
+    /// The app emptied the field after dictated words went in: the message was sent with the
+    /// app's own button (Messages' arrow). Not when this keyboard's own keys emptied it.
+    func textChanged() {
+        guard dictatedHere, let proxy, !proxy.hasText,
+              Date().timeIntervalSince(typist.lastKeyAt) > 0.6 else { return }
+        messageSent()
     }
 
     func cancelTapped() {
@@ -199,11 +230,13 @@ final class KeyboardModel: ObservableObject {
         DarwinNotifier.post(MurmurIDs.settingsNotification)
     }
 
-    private func insert(_ text: String) {
-        guard let proxy else { return }
+    @discardableResult
+    private func insert(_ text: String) -> Bool {
+        guard let proxy else { return false }
         let prepared = TextInsertion.prepare(text, before: proxy.documentContextBeforeInput)
-        guard !prepared.isEmpty else { return }
+        guard !prepared.isEmpty else { return false }
         proxy.insertText(prepared)
+        return true
     }
 
 
