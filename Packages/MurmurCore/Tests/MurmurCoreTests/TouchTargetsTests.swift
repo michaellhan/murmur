@@ -171,6 +171,19 @@ final class TouchTargetsTests: XCTestCase {
         XCTAssertEqual(b.bottomDrop, -4, accuracy: 1)
     }
 
+    func testTypingStatsFromAnOlderBuildKeepTheirTotals() throws {
+        let old = #"{"letters": 411, "spaces": 61, "deletes": 190, "since": "2026-12-10T18:27:45Z"}"#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let stats = try decoder.decode(TypingStats.self, from: Data(old.utf8))
+        XCTAssertEqual(stats.letters, 411)
+        XCTAssertEqual(stats.deletes, 190)
+        XCTAssertNotNil(stats.since)
+        XCTAssertEqual(stats.cancelled, 0)
+        XCTAssertEqual(stats.cells.count, 8)
+        XCTAssertEqual(stats.across.count, 45)
+    }
+
     func testTypingStatsAddUp() {
         var a = TypingStats()
         a.letters = 10

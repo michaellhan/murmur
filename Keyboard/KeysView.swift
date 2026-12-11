@@ -399,6 +399,18 @@ final class KeysView: UIView {
     private var owners: [ObjectIdentifier: TouchSource] = [:]
 
     func began(_ touches: Set<UITouch>, from source: TouchSource) {
+        // iOS reuses touch objects. A source never reports the start of the same touch twice, so
+        // one that does is a new finger in an old touch whose lift went missing: let the old one
+        // go (typing its key, as a new finger would) instead of ignoring the new tap.
+        for touch in touches where touch.phase == .began && owners[ObjectIdentifier(touch)] == source {
+            let id = ObjectIdentifier(touch)
+            owners[id] = nil
+            stats.staleTouches += 1
+            if let old = tracked[id] {
+                tracked[id] = nil
+                commit(old)
+            }
+        }
         let fresh = touches.filter { owners[ObjectIdentifier($0)] == nil }
         guard !fresh.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -444,6 +456,15 @@ final class KeysView: UIView {
         }
         let p = touch.location(in: self)
         return p.y >= 0 && p.y <= bounds.height && p.x >= -40 && p.x <= bounds.width + 40
+    }
+
+    /// Counts touches that came down in the strip of bar just above the keys (see `TypingStats.barTouches`).
+    func noteBarTouches(_ touches: Set<UITouch>) {
+        guard window != nil, !isHidden else { return }
+        for touch in touches {
+            let p = touch.location(in: self)
+            if p.y < 0, p.y > -12, p.x > 0, p.x < bounds.width - KeyMetrics.micTarget { stats.barTouches += 1 }
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { began(touches, from: .view) }
@@ -604,9 +625,30 @@ final class KeysView: UIView {
         commit(t)
     }
 
+    /// Touches near the screen's edges can be cancelled by iOS while it decides whether an edge
+    /// swipe is starting. A quick tap that stayed put was a tap all the same: type it, as Apple's
+    /// keyboard does, instead of losing it. Anything longer or that travelled is let go.
+    private static let cancelledTapLimit: CFTimeInterval = 0.35
+
     func touchCancelled(_ id: ObjectIdentifier) {
         do {
             guard let t = tracked[id] else { return }
+            stats.cancelled += 1
+            if let kind = spec(t)?.kind, !t.moved, !t.dragging, !t.showingAlternates,
+               CACurrentMediaTime() - t.downAt < Self.cancelledTapLimit,
+               hypot(t.at.x - t.start.x, t.at.y - t.start.y) < TouchTargets.slideThreshold(pitch: pitch.width) {
+                var typed = false
+                switch kind {
+                case .char, .space: typed = true
+                default: break
+                }
+                if typed, case .normal = t.origin {
+                    stats.cancelledTyped += 1
+                    tracked[id] = nil
+                    commit(t)
+                    return
+                }
+            }
             tracked[id] = nil
             t.holdTimer?.invalidate()
             setPressed(t.row, t.col, false)
@@ -1411,6 +1453,7 @@ final class TouchForwarder: UIGestureRecognizer {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let keys = target else { return }
+        if findKeys != nil { keys.noteBarTouches(touches) }
         keys.began(findKeys == nil ? touches : touches.filter { keys.shouldAdopt($0, keyboardRoot: keyboardRoot) }, from: source)
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { target?.moved(touches, from: source) }

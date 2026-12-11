@@ -255,6 +255,7 @@ private final class LabModel: ObservableObject {
         }
         func move(_ f: Finger, _ p: CGPoint) { keys.touchMoved(ObjectIdentifier(f), at: p) }
         func up(_ f: Finger) { keys.touchEnded(ObjectIdentifier(f)) }
+        func cancel(_ f: Finger) { keys.touchCancelled(ObjectIdentifier(f)) }
         func tap(_ p: CGPoint) async {
             let f = down(p)
             await pause(30)
@@ -340,6 +341,21 @@ private final class LabModel: ObservableObject {
         await pause(20)
         up(fs)
         await check("rolling two fingers keeps the order", "as")
+
+        // Fast typing: three fingers down at once, lifted in order, each typed once.
+        let f1 = down(centre("t")); await pause(15)
+        let f2 = down(centre("h")); await pause(15)
+        let f3 = down(centre("e")); await pause(15)
+        up(f1); await pause(10); up(f2); await pause(10); up(f3)
+        await check("three fingers overlapping type in order", "the")
+
+        // iOS cancelling a quick tap (it can, near the edges) still types it; a long press or a
+        // slide it cancels does not.
+        var fc = down(centre("q")); await pause(40); cancel(fc); await pause(60)
+        fc = down(centre("p")); await pause(40); cancel(fc); await pause(60)
+        fc = down(centre("w")); await pause(500); cancel(fc); await pause(60)
+        fc = down(centre("e")); await pause(20); move(fc, CGPoint(x: centre("e").x, y: centre("e").y + 40)); cancel(fc)
+        await check("a quick tap iOS cancels is still typed; a long one isn't", "qp")
 
         f = down(centre("shift"))
         await pause(40)

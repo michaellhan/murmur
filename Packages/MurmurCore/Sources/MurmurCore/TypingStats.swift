@@ -105,8 +105,39 @@ public struct TypingStats: Codable, Equatable, Sendable {
     public var across = [Int](repeating: 0, count: 45)
     /// The learned thumb offsets at the time of the last save.
     public var aim = TouchBias()
+    /// Touches iOS cancelled while they were on a key, and how many of those were quick, still
+    /// taps that were typed anyway (a fast tap iOS cancels was otherwise lost).
+    public var cancelled = 0
+    public var cancelledTyped = 0
+    /// New touches that arrived looking like one already being handled (iOS reuses touch
+    /// objects; a finger whose lift went missing would otherwise make the next one be ignored).
+    public var staleTouches = 0
+    /// Touches in the bar just above the top row (not on the keys at all).
+    public var barTouches = 0
 
     public init() {}
+
+    // Decoded field by field: a file from an older build (without a newer field) must not fail
+    // to read, or saving would start the totals again from nothing.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback }
+        let d = TypingStats()
+        cells = v(.cells, d.cells)
+        since = (try? c.decodeIfPresent(Date.self, forKey: .since)) ?? nil
+        letters = v(.letters, 0); spaces = v(.spaces, 0); deletes = v(.deletes, 0)
+        deletedLetters = v(.deletedLetters, 0); deletedSpaces = v(.deletedSpaces, 0)
+        leaned = v(.leaned, 0); leanedDeleted = v(.leanedDeleted, 0)
+        drifted = v(.drifted, 0); driftedDeleted = v(.driftedDeleted, 0)
+        slidSpaces = v(.slidSpaces, 0)
+        edge = v(.edge, Delivery()); middle = v(.middle, Delivery())
+        viaRecognizer = v(.viaRecognizer, 0); viaRoot = v(.viaRoot, 0); viaView = v(.viaView, 0)
+        edgeViaRecognizer = v(.edgeViaRecognizer, 0); edgeViaRoot = v(.edgeViaRoot, 0); edgeViaView = v(.edgeViaView, 0)
+        across = v(.across, d.across)
+        aim = v(.aim, TouchBias())
+        cancelled = v(.cancelled, 0); cancelledTyped = v(.cancelledTyped, 0)
+        staleTouches = v(.staleTouches, 0); barTouches = v(.barTouches, 0)
+    }
 
     public mutating func noteDelivery(ms: Double, edge isEdge: Bool, viaRecognizer recognizer: Bool) {
         noteDelivery(ms: ms, edge: isEdge, source: recognizer ? 0 : 2)
@@ -135,6 +166,10 @@ public struct TypingStats: Codable, Equatable, Sendable {
         drifted += other.drifted
         driftedDeleted += other.driftedDeleted
         slidSpaces += other.slidSpaces
+        cancelled += other.cancelled
+        cancelledTyped += other.cancelledTyped
+        staleTouches += other.staleTouches
+        barTouches += other.barTouches
         edge.add(other.edge)
         if across.count == other.across.count { for i in across.indices { across[i] += other.across[i] } }
         middle.add(other.middle)
