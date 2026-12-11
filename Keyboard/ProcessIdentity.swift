@@ -10,6 +10,7 @@ enum ProcessIdentity {
         var notes: [String] = []
         if let id = viaRunningBoard(pid, &notes) { return (id, notes) }
         if let id = viaPath(pid, &notes) { return (id, notes) }
+        if let id = viaName(pid, &notes) { return (id, notes) }
         return (nil, notes)
     }
 
@@ -84,6 +85,49 @@ enum ProcessIdentity {
             let rest = description[start.upperBound...]
             let id = rest.prefix { $0 != "(" && $0 != ">" && $0 != ":" }
             if id.contains(".") { return String(id) }
+        }
+        return nil
+    }
+
+    /// The process's short name (sysctl), then the installed app whose executable has it.
+    private static func viaName(_ pid: Int32, _ notes: inout [String]) -> String? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else {
+            notes.append("name: refused (errno \(errno))")
+            return nil
+        }
+        let name = withUnsafeBytes(of: info.kp_proc.p_comm) { raw in
+            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
+        }
+        notes.append("name: \(name.isEmpty ? "(empty)" : name)")
+        guard !name.isEmpty else { return nil }
+        if let id = appWithExecutable(name, &notes) { return id }
+        // Apple's own apps live at /Applications/<name>.app.
+        if let id = Bundle(path: "/Applications/\(name).app")?.bundleIdentifier { return id }
+        return nil
+    }
+
+    /// The installed app whose executable is `name` (p_comm keeps only 16 characters).
+    private static func appWithExecutable(_ name: String, _ notes: inout [String]) -> String? {
+        guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type else { return nil }
+        let defaultSel = NSSelectorFromString("defaultWorkspace")
+        let allSel = NSSelectorFromString("allInstalledApplications")
+        guard workspaceClass.responds(to: defaultSel),
+              let workspace = workspaceClass.perform(defaultSel)?.takeUnretainedValue() as? NSObject,
+              workspace.responds(to: allSel),
+              let apps = workspace.perform(allSel)?.takeUnretainedValue() as? [NSObject] else {
+            notes.append("apps: none")
+            return nil
+        }
+        notes.append("apps: \(apps.count)")
+        for app in apps {
+            guard app.responds(to: NSSelectorFromString("bundleExecutable")),
+                  let executable = app.value(forKey: "bundleExecutable") as? String,
+                  executable == name || (name.count >= 15 && executable.hasPrefix(name)),
+                  let id = app.value(forKey: "bundleIdentifier") as? String else { continue }
+            return id
         }
         return nil
     }

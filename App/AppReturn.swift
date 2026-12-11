@@ -29,6 +29,23 @@ enum AppReturn {
         return app.value(forKey: "_systemNavigationAction") is NSObject
     }
 
+    /// How many times iOS has handed UIKit a corner action since launch (for the debug log).
+    nonisolated(unsafe) static var cornerDeliveries = 0
+
+    /// Counts UIKit's `_setSystemNavigationAction:` calls, to learn whether iOS sends the
+    /// corner's action to the app at all. Call once at launch.
+    static func watchCornerDeliveries() {
+        let sel = NSSelectorFromString("_setSystemNavigationAction:")
+        guard let method = class_getInstanceMethod(UIApplication.self, sel) else { return }
+        typealias Setter = @convention(c) (NSObject, Selector, AnyObject?) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Setter.self)
+        let block: @convention(block) (NSObject, AnyObject?) -> Void = { app, action in
+            if action != nil { AppReturn.cornerDeliveries += 1 }
+            original(app, sel, action)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+
     static func viaCorner(go: Bool) -> (bundleID: String?, went: Bool) {
         let app = UIApplication.shared
         let getter = NSSelectorFromString("_systemNavigationAction")

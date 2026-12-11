@@ -9,6 +9,7 @@ struct MurmurApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        AppReturn.watchCornerDeliveries()
         #if DEBUG
         if let id = UserDefaults.standard.string(forKey: "returnTest") { AppReturn.selfTest(id) }
         #endif

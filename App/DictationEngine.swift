@@ -77,6 +77,7 @@ final class DictationEngine: ObservableObject {
     private static let maxUtterance: TimeInterval = 300
     private static let killsKey = "unexpectedKills"
     private static let liveKey = "sessionLive"
+    private static let builtKey = "executableDate"
 
     init() {
         if let shared = SharedStore.appGroup() {
@@ -156,6 +157,9 @@ final class DictationEngine: ObservableObject {
 
     func loadModel() {
         let variant = settings.modelChoice.variant(fallbackActive: fallbackActive)
+        #if DEBUG
+        let loadStart = Date()
+        #endif
         loadGeneration += 1
         let myLoad = loadGeneration
         Task { [weak self] in
@@ -176,6 +180,16 @@ final class DictationEngine: ObservableObject {
                 }
                 guard loadGeneration == myLoad else { return }
                 modelStatus = .ready(variant)
+                #if DEBUG
+                // How long loading took, in Documents/load.txt.
+                let line = "\(Date()) \(variant) loaded in \(String(format: "%.1f", Date().timeIntervalSince(loadStart))) s\n"
+                let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("load.txt")
+                if let handle = try? FileHandle(forWritingTo: file) {
+                    handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close()
+                } else {
+                    try? line.write(to: file, atomically: true, encoding: .utf8)
+                }
+                #endif
             } catch {
                 guard loadGeneration == myLoad else { return }
                 modelStatus = .failed(error.localizedDescription)
@@ -193,11 +207,22 @@ final class DictationEngine: ObservableObject {
     private func recordUnexpectedKillIfNeeded() {
         let defaults = UserDefaults.standard
         var kills = (defaults.array(forKey: Self.killsKey) as? [Date]) ?? []
+        // An update or reinstall also ends a live session, but that isn't iOS running out of
+        // memory: tell them apart by when the app's executable was written.
+        let built = Bundle.main.executableURL
+            .flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }?
+            .timeIntervalSince1970 ?? 0
+        let updated = defaults.double(forKey: Self.builtKey) != built
+        defaults.set(built, forKey: Self.builtKey)
         if defaults.bool(forKey: Self.liveKey) {
-            // Last run ended while the mic session was live: iOS killed us.
-            kills.append(Date())
+            // Last run ended while the mic session was live: iOS killed us (unless it was updated).
+            if !updated { kills.append(Date()) }
             defaults.set(false, forKey: Self.liveKey)
         }
+        #if DEBUG
+        // `-resetFallback YES`: forget the kills (e.g. ones the developer tools caused).
+        if defaults.bool(forKey: "resetFallback") { kills = [] }
+        #endif
         kills = FallbackPolicy.recent(kills)
         defaults.set(kills, forKey: Self.killsKey)
         fallbackActive = FallbackPolicy.shouldFallBack(kills: kills)
@@ -250,7 +275,7 @@ final class DictationEngine: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     let state = UIApplication.shared.applicationState
                     let line = "\(Date()) url \(url.absoluteString) route \(taken ?? "none") after \(waitedMs) ms [\(checks)] "
-                        + "then \(state == .active ? "still in Murmur" : "left Murmur") corner now \(AppReturn.hasCorner)\n"
+                        + "then \(state == .active ? "still in Murmur" : "left Murmur") corner now \(AppReturn.hasCorner) delivered \(AppReturn.cornerDeliveries)\n"
                     let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                         .appendingPathComponent("return.txt")
                     if let handle = try? FileHandle(forWritingTo: file) {
@@ -458,7 +483,13 @@ final class DictationEngine: ObservableObject {
 
     /// Between dictations the mic is off unless it's kept on; standby keeps the app alive.
     private func releaseMicIfIdle() {
-        guard !settings.keepMicOn, capture.isRunning else { return }
+        guard !settings.keepMicOn else { return }
+        releaseMic()
+    }
+
+    /// Mic off, standby on: the app keeps running, and the next dictation turns the mic back on.
+    private func releaseMic() {
+        guard capture.isRunning else { return }
         do {
             try capture.startStandby()
             capture.stopMic()
@@ -558,8 +589,11 @@ final class DictationEngine: ObservableObject {
         case .stop: Task { await stopDictation() }
         case .cancel: cancelDictation()
         case .end:
-            // Sent: mic off until the next dictation. Not if a new one has already begun.
-            if phase == .live { endSession() }
+            // Sent: mic off until the next dictation (even with "keep mic on"), but the app stays
+            // up with the model loaded. Ending the session instead let iOS suspend and then kill
+            // the app (it holds a 626 MB model), so the next tap opened it cold and waited on
+            // "Loading model…". Not if a new dictation has already begun.
+            if phase == .live { releaseMic() }
         }
     }
 
