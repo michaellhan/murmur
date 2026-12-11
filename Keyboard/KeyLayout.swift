@@ -101,27 +101,37 @@ enum KeyLayout {
             ]
         }
 
-        // 123 · emoji · 中/EN · space · return, as Apple's (Murmur's mic is in the bar above, so
-        // there's only the system's mic below the keys, not two). Address fields swap emoji for their own keys
-        // (@ and . or / and .) but keep 中/EN, so searches can be typed in either language.
-        let address: [String]?
-        switch input.keyboardType {
-        case .emailAddress: address = ["@", "."]
-        case .URL: address = ["/", "."]
-        // A search-or-address bar (Safari's) mostly takes words: just ".", as Apple's does.
-        case .webSearch: address = ["."]
-        default: address = nil
-        }
-        // Apple's row is 123 1.25 · emoji 1.25 · space 5 · return 2.5; 中/EN takes its room from
-        // space, so 123, emoji and return sit exactly where Apple's do.
+        // The bottom row, as Apple's draws it (measured on the phone, iOS 27, 2026-12-11; in units
+        // of a letter key, rows of 10). Every kind of field keeps 123 and emoji where they are, so
+        // the space bar never moves:
+        //   text      123 1.25 · emoji 1.25 · space 5    · return 2.5
+        //   search    123 1.25 · emoji 1.25 · space 4.75 · . 1 · go 1.75   (Safari's address bar)
+        //   email     123 1.25 · emoji 1.25 · space 2.5  · @ 1.25 · . 1.25 · return 2.5
+        //   URL       123 1.25 · emoji 1.25 · . · / · .com (5 between them) · return 2.5
+        // Murmur's mic and 中/EN are in the bar above, so nothing else goes in this row.
         var bottom: [KeySpec] = [fn(.layer(input.layer == .letters ? .numbers : .letters), 1.25)]
-        if input.showsGlobe { bottom.append(fn(.globe, 1.0)) }
-        if address == nil { bottom.append(fn(.emoji, 1.25)) }
-        // (中/EN is in the bar's left corner, not here: beside the space bar it took the left
-        // thumb's share of space and was hit by mistake. This row is now exactly Apple's.)
-        bottom.append(KeySpec(kind: .space, width: .flex))
-        if let address { bottom += address.map { char($0) } }
-        bottom.append(KeySpec(kind: .ret, width: .units(2.5), tone: input.returnIsAction ? .action : .function))
+        var room: CGFloat = 10 - 1.25 - 1.25
+        if input.showsGlobe {
+            bottom.append(fn(.globe, 1.0))
+            room -= 1
+        }
+        bottom.append(fn(.emoji, 1.25))
+        var returnWidth: CGFloat = 2.5
+        switch input.keyboardType {
+        case .webSearch:
+            returnWidth = 1.75
+            bottom.append(KeySpec(kind: .space, width: .flex))
+            bottom.append(char(".", 1))
+        case .emailAddress:
+            bottom.append(KeySpec(kind: .space, width: .flex))
+            bottom += [char("@", 1.25), char(".", 1.25)]
+        case .URL:
+            let each = (room - returnWidth) / 3
+            bottom += [char(".", each), char("/", each), char(".com", each)]
+        default:
+            bottom.append(KeySpec(kind: .space, width: .flex))
+        }
+        bottom.append(KeySpec(kind: .ret, width: .units(returnWidth), tone: input.returnIsAction ? .action : .function))
         rows.append(bottom)
         return rows
     }

@@ -92,7 +92,14 @@ private struct FocusedSecureField: UIViewRepresentable {
         field.placeholder = "Keyboard"
         field.borderStyle = .roundedRect
         // `-kbRefType numbers` opens Apple's keyboard on its numbers layer.
-        if UserDefaults.standard.string(forKey: "kbRefType") == "numbers" { field.keyboardType = .numbersAndPunctuation }
+        // `-kbRefType email|url|search` opens it for that kind of field (for kb-ext too).
+        switch UserDefaults.standard.string(forKey: "kbRefType") {
+        case "numbers": field.keyboardType = .numbersAndPunctuation
+        case "email": field.keyboardType = .emailAddress
+        case "url": field.keyboardType = .URL
+        case "search": field.keyboardType = .webSearch
+        default: break
+        }
         return field
     }
 

@@ -1086,11 +1086,13 @@ final class KeyCap: UIView {
         let symbol = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
         switch spec.kind {
         case .char(let s):
-            let shown = labels.shift == .off || labels.layer != .letters ? s : s.uppercased()
+            let isLetter = s.count == 1 && s.first!.isLetter
+            let shown = labels.shift == .off || labels.layer != .letters || !isLetter ? s : s.uppercased()
             displayText = shown
             label.text = shown
-            let isLetter = s.count == 1 && s.first!.isLetter
-            label.font = .systemFont(ofSize: isLetter ? GridMetrics.letterFont : GridMetrics.symbolFont, weight: .regular)
+            // (".com" and "^_^" at Apple's smaller size for words on keys.)
+            let size = isLetter ? GridMetrics.letterFont : (s.count > 2 ? 20 : GridMetrics.symbolFont)
+            label.font = .systemFont(ofSize: size, weight: .regular)
         case .shift:
             let name: String
             switch labels.shift {
