@@ -46,7 +46,7 @@ struct CleanupSettingsView: View {
             Section {
                 Toggle("Clean up with Claude", isOn: $engine.settings.cleanupEnabled)
             } footer: {
-                Text("Removes filler words and fixes punctuation after you stop. Sends your words to Anthropic only while on.")
+                Text("After you stop, Claude rewrites what you said into what you meant: fixes misheard words, drops filler and rambling, and tightens it up. Sends your words to Anthropic only while on.")
             }
             Section {
                 SecureField("sk-ant-…", text: $key)
