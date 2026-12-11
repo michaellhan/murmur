@@ -18,9 +18,46 @@ enum AppReturn {
         return open(workspace, openSel, bundleID as NSString)
     }
 
-    /// Back to whichever app was in front before Murmur (what the "◀ App" corner does), for
-    /// when the keyboard couldn't tell which app it was in (iOS 27 hides it). False if this
-    /// iOS lacks the call.
+    /// The "◀ App" corner itself. When another app (or a keyboard in it) opens Murmur, iOS
+    /// gives the app a navigation action naming where the corner leads; tapping the corner
+    /// answers it. Answering it here goes back exactly as that tap would. Returns the app it
+    /// leads to (nil if there's no corner) and whether it was answered.
+    static func viaCorner(go: Bool) -> (bundleID: String?, went: Bool) {
+        let app = UIApplication.shared
+        let getter = NSSelectorFromString("_systemNavigationAction")
+        guard app.responds(to: getter), let action = app.value(forKey: "_systemNavigationAction") as? NSObject,
+              action.responds(to: NSSelectorFromString("destinations")),
+              let destinations = action.value(forKey: "destinations") as? [NSNumber],
+              let destination = destinations.first?.intValue else { return (nil, false) }
+        var bundleID: String?
+        let idSel = NSSelectorFromString("bundleIdForDestination:")
+        if action.responds(to: idSel) {
+            typealias BundleFor = @convention(c) (NSObject, Selector, Int) -> Unmanaged<NSString>?
+            bundleID = unsafeBitCast(action.method(for: idSel), to: BundleFor.self)(action, idSel, destination)?
+                .takeUnretainedValue() as String?
+        }
+        let sendSel = NSSelectorFromString("sendResponseForDestination:")
+        guard go, action.responds(to: sendSel) else { return (bundleID, false) }
+        typealias Send = @convention(c) (NSObject, Selector, Int) -> Void
+        unsafeBitCast(action.method(for: sendSel), to: Send.self)(action, sendSel, destination)
+        return (bundleID, true)
+    }
+
+    /// Back to the app you were typing in: through the "◀ App" corner if iOS made one, else by
+    /// opening the app by name (the corner's, or the keyboard's if it knew). Never to the home
+    /// screen: if none of these works, Murmur stays open with its banner. The route taken is
+    /// returned for the debug log.
+    static func back(to bundleID: String?, pid: Int32?) -> String? {
+        let corner = viaCorner(go: true)
+        if corner.went { return "corner \(corner.bundleID ?? "?")" }
+        var id = corner.bundleID ?? bundleID
+        if id == nil, let pid { id = ProcessIdentity.bundleID(pid: pid).id }
+        if let id, !id.hasPrefix("com.mhan.murmur"), open(id) { return "opened \(id)" }
+        return nil
+    }
+
+    /// Back to whichever app iOS thinks was last (on iOS 27, from a keyboard, the home screen:
+    /// kept only for the debug test).
     @discardableResult
     static func toLastApp() -> Bool {
         let sel = NSSelectorFromString("suspendReturningToLastApp:")
@@ -31,24 +68,47 @@ enum AppReturn {
         return true
     }
 
-    /// Back to the app you were typing in: by name if the keyboard knew it, or if its process
-    /// id can be named here; else the last app.
-    @discardableResult
-    static func back(to bundleID: String?, pid: Int32?) -> Bool {
-        var id = bundleID
-        if id == nil, let pid { id = ProcessIdentity.bundleID(pid: pid).id }
-        if let id, !id.hasPrefix("com.mhan.murmur"), open(id) { return true }
-        return toLastApp()
+    #if DEBUG
+    /// Classes and methods about going back to the app that opened this one.
+    static func classProbe() -> [String] {
+        var lines: [String] = []
+        let named = ["UISystemNavigationAction", "_UISystemNavigationAction", "UIStatusBarTapAction",
+                     "_UIStatusBarSystemNavigationItem", "_UIStatusBarBackNavigationItem",
+                     "UIStatusBarBreadcrumbItemView", "_UIStatusBarBreadcrumbItemView", "UIApplication",
+                     "UIScene", "UIWindowScene", "UIStatusBarManager", "UIApplicationSceneSettings",
+                     "UIApplicationSceneClientSettings", "UIWindowSceneActivationRequestOptions",
+                     "UIStatusBarData", "_UIStatusBarData", "_UIStatusBarDataBackNavigationEntry",
+                     "UIStatusBar_Modern", "_UIStatusBar"]
+        for name in named {
+            guard let cls = NSClassFromString(name) else { lines.append("\(name): none"); continue }
+            let all = !["UIApplication", "UIScene", "UIWindowScene", "UIStatusBarManager",
+                        "UIApplicationSceneSettings", "UIApplicationSceneClientSettings", "UIStatusBar_Modern", "_UIStatusBar", "UIStatusBarData", "_UIStatusBarData"].contains(name)
+            for meta in [false, true] {
+                guard let target: AnyClass = meta ? object_getClass(cls) : cls else { continue }
+                var n: UInt32 = 0
+                guard let methods = class_copyMethodList(target, &n) else { continue }
+                for j in 0..<Int(n) {
+                    let sel = NSStringFromSelector(method_getName(methods[j]))
+                    let l = sel.lowercased()
+                    if all || ["navigation", "breadcrumb", "backto", "sender", "origin"].contains(where: l.contains) {
+                        lines.append("\(name) \(meta ? "+" : "-")\(sel)")
+                    }
+                }
+                free(methods)
+            }
+        }
+        return lines
     }
 
-    #if DEBUG
     /// `-returnTest <bundle id>`: after 2 s, try to open that app (`last`: the last app; a
     /// number: just name that process), and note what UIKit offers
     /// for going back, in Documents/returntest.txt.
     static func selfTest(_ bundleID: String) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             var lines: [String]
-            if bundleID == "last" {
+            if bundleID == "classes" {
+                lines = classProbe()
+            } else if bundleID == "last" {
                 lines = ["last app: \(toLastApp())"]
             } else if let pid = Int32(bundleID) {
                 let found = ProcessIdentity.bundleID(pid: pid)

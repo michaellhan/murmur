@@ -570,9 +570,12 @@ private final class LabModel: ObservableObject {
         up(finger)
         await check("a thumb on space keeps its space when the letters come back", "' ")
 
-        // However far the learned aim pulls, a tap on the middle of a drawn key types that key.
+        // However far the learned aim pulls, a tap on the middle of a drawn key types that key;
+        // nearer its edge the aim still decides. (Taps on o and p both land 19 pt left: a tap
+        // on o's right edge then meant p. With only o's own aim learned, that tap sat right on
+        // the moved edge, and which key won came down to a fraction of a point.)
         var pull = TouchBias()
-        pull.keys = ["o": .init(dx: -19, dy: 0, count: 1_000_000)]
+        pull.keys = ["o": .init(dx: -19, dy: 0, count: 1_000_000), "p": .init(dx: -19, dy: 0, count: 1_000_000)]
         keys.debugSetAim(pull)
         let ko = frame("o")
         await tap(CGPoint(x: ko.midX + 7, y: ko.midY))

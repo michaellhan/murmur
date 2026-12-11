@@ -221,14 +221,23 @@ final class DictationEngine: ObservableObject {
                 await startDictation()
                 // Mic on: straight back to the app you were typing in. If iOS won't, the
                 // banner and the "◀ App" corner are still there.
-                let went = phase == .recording && AppReturn.back(to: returnTo, pid: returnPID)
-                if went { launchedFromKeyboard = false }
+                guard phase == .recording else { return }
+                // The corner's action can arrive a moment after the URL: give it up to a second.
+                var route = AppReturn.back(to: returnTo, pid: returnPID)
+                var waited = 0
+                while route == nil, waited < 5, phase == .recording,
+                      UIApplication.shared.applicationState == .active {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    waited += 1
+                    route = AppReturn.back(to: returnTo, pid: returnPID)
+                }
+                if route != nil { launchedFromKeyboard = false }
                 #if DEBUG
                 // What the jump back did, in Documents/return.txt (no text, just the route).
-                let started = phase == .recording
+                let taken = route, waitedMs = waited * 200
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     let state = UIApplication.shared.applicationState
-                    let line = "\(Date()) url \(url.absoluteString) recording \(started) went \(went) "
+                    let line = "\(Date()) url \(url.absoluteString) route \(taken ?? "none") after \(waitedMs) ms "
                         + "then \(state == .active ? "still in Murmur" : "left Murmur")\n"
                     let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                         .appendingPathComponent("return.txt")
