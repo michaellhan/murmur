@@ -45,6 +45,8 @@ enum GridMetrics {
     /// Apple's gap), even though iOS won't let our bottom row reach as low as Apple's.
     static let applePitch: CGFloat = 54
     static let rowGapCompact: CGFloat = 6
+    /// How far into return (pt) a tap still types space.
+    static let returnGiveway: CGFloat = 10
     static let corner: CGFloat = 8
     static let letterFont: CGFloat = 25.5
     static let symbolFont: CGFloat = 22
@@ -273,7 +275,15 @@ final class KeysView: UIView {
     private func miss(at raw: CGPoint) -> CGSize {
         let pitch = self.pitch
         guard pitch.width > 0, bounds.height > 170 else { return .zero }
-        return bias.correction(at: raw, letters: letterCentres, midX: bounds.midX, pitch: pitch)
+        var c = bias.correction(at: raw, letters: letterCentres, midX: bounds.midX, pitch: pitch)
+        // On the bottom row nothing is moved sideways. What's learned across comes from the
+        // letters, and the nearest ones (c and v, which this user hits ~11 pt left) were moving
+        // taps on the space bar up to 11 pt right and its right end ~4 pt into return.
+        if let bottom = caps.last?.first(where: { !$0.isHidden })?.frame,
+           raw.y >= bottom.minY - GridMetrics.rowGap / 2 {
+            c.width = 0
+        }
+        return c
     }
 
     /// The middles of the letter keys as the letters layer draws them. They are the same
@@ -329,6 +339,13 @@ final class KeysView: UIView {
             let f = cap.frame
             let d: CGFloat = point.x < f.minX ? f.minX - point.x : (point.x > f.maxX ? point.x - f.maxX : 0)
             if best == nil || d < best!.distance { best = (c, d) }
+        }
+        // Return gives its first few points to the space bar: return is a wide key, and a space
+        // that turns into return sends the message, where the reverse costs one delete.
+        if let b = best, row == rows.count - 1, rows[row][b.col].kind == .ret, b.col > 0,
+           rows[row][b.col - 1].kind == .space,
+           point.x < caps[row][b.col].frame.minX + GridMetrics.returnGiveway {
+            return (row, b.col - 1)
         }
         return best.map { (row, $0.col) }
     }
@@ -692,8 +709,9 @@ final class KeysView: UIView {
         let cell = TypingStats.cell(row: t.row, rightHalf: t.start.x >= bounds.midX)
         guard !t.moved, t.row < caps.count, t.col < caps[t.row].count else { return cell }
         let frame = caps[t.row][t.col].frame
-        // (Across the space bar "how far across" means nothing: count height only.)
-        let dx = t.row == rows.count - 1 ? 0 : t.start.x - frame.midX
+        // On the bottom row only the space bar is counted (the halves' cells): there, "across"
+        // is from the bar's middle, to show where along it thumbs land.
+        let dx = t.start.x - frame.midX
         stats.noteTap(cell: cell, dx: dx, dy: t.start.y - frame.midY)
         return cell
     }

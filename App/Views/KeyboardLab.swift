@@ -510,6 +510,22 @@ private final class LabModel: ObservableObject {
         await tap(CGPoint(x: -3, y: ka.midY))
         await check("taps in the margins beside a, l, q and p type them", "aalqpa")
 
+        // The bottom row: the letters' sideways aim (this user's c and v land 11 pt left) stays
+        // off it, and return's first few points still type space.
+        var lean = TouchBias()
+        lean.keys = ["c": .init(dx: -11, dy: 0, count: 1_000_000), "v": .init(dx: -11, dy: 0, count: 1_000_000),
+                     "m": .init(dx: 6, dy: 0, count: 1_000_000), "n": .init(dx: 6, dy: 0, count: 1_000_000)]
+        keys.debugSetAim(lean)
+        let sp = frame("space"), ret = frame("return")
+        await tap("a")
+        await tap(CGPoint(x: sp.minX + 2, y: sp.midY))
+        await tap("a")
+        await tap(CGPoint(x: ret.minX + 6, y: ret.midY))
+        await tap("a")
+        await tap(CGPoint(x: ret.minX + 14, y: ret.midY))
+        await check("space's ends stay put, and return's first points type space", "a a a\n")
+        keys.debugSetAim(nil)
+
         finish()
     }
 
