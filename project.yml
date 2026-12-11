@@ -49,10 +49,14 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.mhan.murmur
+    configFiles:
+      Debug: Config/Murmur.xcconfig
+      Release: Config/Murmur.xcconfig
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Murmur
+        AnthropicAPIKey: $(ANTHROPIC_API_KEY)
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

@@ -5,3 +5,6 @@ DerivedData/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 Packages/MurmurCore/.build/
 Packages/MurmurCore/.swiftpm/
+
+# Built-in Anthropic key (see Config/Murmur.xcconfig)
+Config/Secrets.xcconfig

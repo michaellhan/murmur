@@ -96,6 +96,7 @@
 		5B3E576811DAB8ECED8FE18A /* pinyin-lm.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = "pinyin-lm.bin"; sourceTree = "<group>"; };
 		5F1C387287220401B8C249E4 /* TextTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextTarget.swift; sourceTree = "<group>"; };
 		5FA6A95B61B14D7DDC0FC96A /* KeyboardModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardModel.swift; sourceTree = "<group>"; };
+		69DD043468F00C3450B83307 /* Murmur.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Murmur.xcconfig; sourceTree = "<group>"; };
 		6FF7B15C22D1FD9136BB13BC /* MurmurCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MurmurCore; path = Packages/MurmurCore; sourceTree = SOURCE_ROOT; };
 		8BD48CED763AE1887D1E8350 /* DictationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationEngine.swift; sourceTree = "<group>"; };
 		9B00E23460F58C426C9BFDF7 /* Typist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Typist.swift; sourceTree = "<group>"; };
@@ -175,6 +176,7 @@
 			isa = PBXGroup;
 			children = (
 				5A8CB2F05BD890BB368E3281 /* App */,
+				EA2C0BBC0AB0A30F99F734FD /* Config */,
 				747701AD677337128B74491D /* Keyboard */,
 				59F28B1FCF6287698AD0412D /* Packages */,
 				001444262D284F2CB5040E1E /* Products */,
@@ -227,6 +229,14 @@
 				2EC8AC6C29F2391B87802D7F /* Resources */,
 			);
 			path = Keyboard;
+			sourceTree = "<group>";
+		};
+		EA2C0BBC0AB0A30F99F734FD /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				69DD043468F00C3450B83307 /* Murmur.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -405,6 +415,7 @@
 /* Begin XCBuildConfiguration section */
 		355F4A46252484FA15A00B8B /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 69DD043468F00C3450B83307 /* Murmur.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -444,6 +455,7 @@
 		};
 		780199B9044B5F76C0A845AC /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 69DD043468F00C3450B83307 /* Murmur.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;

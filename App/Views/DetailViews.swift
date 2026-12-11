@@ -52,15 +52,17 @@ struct CleanupSettingsView: View {
                 SecureField("sk-ant-…", text: $key)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button(saved ? "Saved" : "Save key") {
+                Button(saved ? "Saved" : (key.isEmpty ? "Clear key" : "Save key")) {
                     Keychain.setAPIKey(key.trimmingCharacters(in: .whitespacesAndNewlines))
                     saved = true
                 }
-                .disabled(key.isEmpty)
+                .onChange(of: key) { saved = false }
             } header: {
                 Text("Anthropic API key")
             } footer: {
-                Text("From console.anthropic.com. Kept in this iPhone's Keychain.")
+                Text(Keychain.builtInKey == nil
+                     ? "From console.anthropic.com. Kept in this iPhone's Keychain."
+                     : "Optional. Murmur has a key built in; one saved here (from console.anthropic.com, kept in this iPhone's Keychain) is used instead.")
             }
             Section("Model") {
                 Picker("Model", selection: $engine.settings.cleanupModel) {

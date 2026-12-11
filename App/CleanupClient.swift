@@ -5,7 +5,7 @@ import Security
 /// Optional Claude pass. Any failure or timeout returns nil and the raw text is used.
 enum CleanupClient {
     static func clean(_ text: String, settings: MurmurSettings) async -> String? {
-        guard settings.cleanupEnabled, let key = Keychain.apiKey, !key.isEmpty,
+        guard settings.cleanupEnabled, let key = Keychain.effectiveKey,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let built = Cleanup.request(text: text, model: settings.cleanupModel, apiKey: key, vocabulary: settings.vocabulary)
         var request = URLRequest(url: Cleanup.endpoint)
@@ -24,6 +24,19 @@ enum CleanupClient {
 enum Keychain {
     private static let service = "com.mhan.murmur.anthropic"
     private static let account = "api-key"
+
+    /// The key cleanup uses: one saved in Settings, else the one built into the app (if any).
+    static var effectiveKey: String? {
+        if let saved = apiKey, !saved.isEmpty { return saved }
+        return builtInKey
+    }
+
+    /// Set at build time from Config/Secrets.xcconfig; empty when that file is absent.
+    static var builtInKey: String? {
+        let key = (Bundle.main.object(forInfoDictionaryKey: "AnthropicAPIKey") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return key.isEmpty || key.hasPrefix("$(") ? nil : key
+    }
 
     static var apiKey: String? {
         let query: [String: Any] = [
