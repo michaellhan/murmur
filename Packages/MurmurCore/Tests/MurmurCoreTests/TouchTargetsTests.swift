@@ -108,24 +108,40 @@ final class TouchTargetsTests: XCTestCase {
         // The top row hit low and the bottom row hit high: each gets its own correction, which
         // one average for the thumb can't give.
         var bias = TouchBias()
+        // Practice teaches how far across; real typing how far down (see `TouchBias.Side.vcount`).
         for _ in 0..<30 {
             bias.train(letter: "q", offset: CGSize(width: 0, height: 9), leftHalf: true)
             bias.train(letter: "w", offset: CGSize(width: 0, height: 9), leftHalf: true)
             bias.train(letter: "z", offset: CGSize(width: -4, height: -7), leftHalf: true)
         }
         XCTAssertEqual(bias.practised, 90)
+        XCTAssertEqual(bias.keys["q"]?.vcount, 0)
+        let untaught = bias.correction(letter: "q", centre: q, midX: 201, pitch: 39).height
+        XCTAssertEqual(untaught, bias.correction(atX: q.x, midX: 201, pitch: 39).height, accuracy: 0.01)
+        for _ in 0..<30 {
+            for (letter, dy) in [("q", 9.0), ("w", 9.0), ("z", -7.0)] as [(Character, Double)] {
+                bias.learn(offset: CGSize(width: letter == "z" ? -4 : 0, height: dy), leftHalf: true, pitch: pitch,
+                           letter: letter, applied: bias.correction(letter: letter, centre: letter == "z" ? z : q,
+                                                                      midX: 201, pitch: 39))
+            }
+        }
         let top = bias.correction(at: CGPoint(x: q.x, y: q.y + 9), letters: letters, midX: 201, pitch: pitch)
         XCTAssertEqual(top.height, 9, accuracy: 1.2)
         let low = bias.correction(at: CGPoint(x: z.x - 4, y: z.y - 7), letters: letters, midX: 201, pitch: pitch)
-        XCTAssertEqual(low.height, -7, accuracy: 1.2)
+        XCTAssertEqual(low.height, -7, accuracy: 1.5)
         XCTAssertEqual(low.width, -4, accuracy: 1.2)
         XCTAssertEqual(bias.correction(letter: "z", centre: z, midX: 201, pitch: 39).height, low.height, accuracy: 0.3)
         // A tap far from every letter (on the space bar) takes the nearest key's.
         let far = bias.correction(at: CGPoint(x: 200, y: 200), letters: letters, midX: 201, pitch: pitch)
         XCTAssertEqual(far.height, low.height, accuracy: 4)
         // A key whose taps land most of a key away is corrected in full, up to about half a key.
+        let p = CGPoint(x: 379, y: 30)
         for _ in 0..<40 { bias.train(letter: "p", offset: CGSize(width: -19, height: 16), leftHalf: false) }
-        let wide = bias.correction(letter: "p", centre: CGPoint(x: 379, y: 30), midX: 201, pitch: 39)
+        for _ in 0..<40 {
+            bias.learn(offset: CGSize(width: -19, height: 16), leftHalf: false, pitch: pitch, letter: "p",
+                       applied: bias.correction(letter: "p", centre: p, midX: 201, pitch: 39))
+        }
+        let wide = bias.correction(letter: "p", centre: p, midX: 201, pitch: 39)
         XCTAssertEqual(wide.width, -18.5, accuracy: 0.6)
         XCTAssertEqual(wide.height, 16, accuracy: 0.6)
         // Everyday typing keeps each key's average too, and it survives storage.
@@ -134,6 +150,25 @@ final class TouchTargetsTests: XCTestCase {
         XCTAssertEqual(bias.keys["e"]?.count, 1)
         let data = try! JSONEncoder().encode(bias)
         XCTAssertEqual(try! JSONDecoder().decode(TouchBias.self, from: data), bias)
+    }
+
+    func testOlderAimForgetsPracticeHeights() {
+        // Stored before practice and real typing were told apart (the phone's, 2026-12-11).
+        let old = #"{"left":{"count":400,"dx":2.7,"dy":3.8},"right":{"count":400,"dx":-0.9,"dy":3.9},"#
+            + #""bottom":{"count":396,"dx":0,"dy":-10.3},"practised":1057,"#
+            + #""keys":{"g":{"count":56,"dx":-8.9,"dy":15.2},"p":{"count":44,"dx":-19.2,"dy":11.5}}}"#
+        let bias = try! JSONDecoder().decode(TouchBias.self, from: Data(old.utf8))
+        let g = CGPoint(x: 179, y: 84)
+        let c = bias.correction(letter: "g", centre: g, midX: 201, pitch: 39)
+        // Across, g keeps what practice taught; down, only the thumb's own 3.8 pt.
+        XCTAssertLessThan(c.width, -7)
+        XCTAssertEqual(c.height, bias.correction(atX: g.x, midX: 201, pitch: 39).height, accuracy: 0.01)
+        XCTAssertEqual(bias.correction(leftHalf: true).height, 3.8, accuracy: 0.6)
+        // The space bar keeps a little of its height, and real typing takes over fast.
+        XCTAssertEqual(bias.bottom.vcount, 8)
+        var b = bias
+        for _ in 0..<20 { b.learnBottom(dy: -6, pitch: CGSize(width: 39, height: 54)) }
+        XCTAssertEqual(b.bottomDrop, -4, accuracy: 1)
     }
 
     func testTypingStatsAddUp() {

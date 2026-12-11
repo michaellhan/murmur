@@ -162,19 +162,24 @@ private struct TopBar: View {
         .accessibilityLabel(typist.mode == .pinyin ? "Switch to English" : "Switch to Chinese")
     }
 
+    /// The mic sits in the right-edge strip, where iOS holds touches back while it decides
+    /// whether an edge swipe is starting, and a SwiftUI button there missed taps. Its taps go
+    /// through `TapZone` instead, which hears the finger the moment it lands, over a target
+    /// wider than the icon (reaching left over the divider; the keys own everything below).
     private var micButton: some View {
-        Button {
-            typist.key(.mic)
-        } label: {
-            Image(systemName: "mic.fill")
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(dictation.hasFullAccess ? KeyStyle.cobalt : Color.secondary.opacity(0.5))
-                .frame(width: 36)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(KeyPress())
-        .accessibilityLabel("Dictate with Murmur")
+        Image(systemName: "mic.fill")
+            .font(.system(size: 19, weight: .medium))
+            .foregroundStyle(dictation.hasFullAccess ? KeyStyle.cobalt : Color.secondary.opacity(0.5))
+            .frame(width: 36)
+            .frame(maxHeight: .infinity)
+            .overlay(alignment: .trailing) {
+                TapZone(haptics: dictation.hasFullAccess) { typist.key(.mic) }
+                    .frame(width: KeyMetrics.micTarget)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Dictate with Murmur")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { typist.key(.mic) }
     }
 
     private var idle: some View {
@@ -311,6 +316,70 @@ enum KeyMetrics {
     /// How much of the bar's bottom edge takes taps for the top row of keys.
     static let barOverlap: CGFloat = 4
     static let total: CGFloat = 252
+    /// Width of the bar mic's tap target, from the keyboard's right edge.
+    static let micTarget: CGFloat = 60
+}
+
+/// A tap target that acts the moment a finger lands. Its gesture recognizer is told of the
+/// touch at once, even near the screen's edges, where a SwiftUI button (or a view's own touch
+/// methods) only hears of it late or not at all. It dims while held, like a key.
+struct TapZone: UIViewRepresentable {
+    var haptics = false
+    let action: () -> Void
+
+    func makeUIView(context: Context) -> TapZoneView { TapZoneView() }
+
+    func updateUIView(_ view: TapZoneView, context: Context) {
+        view.action = action
+        view.haptics = haptics
+    }
+}
+
+final class TapZoneView: UIView {
+    var action: (() -> Void)?
+    var haptics = false
+    private let feedback = UIImpactFeedbackGenerator(style: .light)
+    private var lastFired: TimeInterval = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(white: 0, alpha: 0.001) // hit-testable but invisible
+        let down = TouchDown(target: nil, action: nil)
+        down.onDown = { [weak self] in self?.fire() }
+        down.onUp = { [weak self] in self?.backgroundColor = UIColor(white: 0, alpha: 0.001) }
+        addGestureRecognizer(down)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func fire() {
+        // One finger, one tap: a second finger or a bounce within 0.35 s isn't another tap.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastFired > 0.35 else { return }
+        lastFired = now
+        backgroundColor = UIColor.label.withAlphaComponent(0.06)
+        if haptics { feedback.impactOccurred(intensity: 0.7) }
+        action?()
+    }
+}
+
+/// Never recognizes anything, so it can't block or be blocked; just reports touch-down and lift.
+private final class TouchDown: UIGestureRecognizer {
+    var onDown: (() -> Void)?
+    var onUp: (() -> Void)?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { onDown?() }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { onUp?(); state = .failed }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { onUp?(); state = .failed }
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 
 /// Darkens a key while it is held, the way system keys respond.

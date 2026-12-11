@@ -119,11 +119,29 @@ public struct TouchBias: Codable, Equatable, Sendable {
         public var dx: Double = 0
         public var dy: Double = 0
         public var count: Double = 0
+        /// Taps behind `dy` where it is learned from real typing only (a key's own average and
+        /// the space bar's). Practice taps teach how far across a thumb misses but not how far
+        /// down: measured on the phone (2026-12-11), this user's practice taps on the top row
+        /// landed ~10 pt low while real typing landed ~1 pt low, and correcting real taps by the
+        /// practice figure pushed taps on the upper half of the middle row into the top row.
+        public var vcount: Double = 0
         public init() {}
-        public init(dx: Double, dy: Double, count: Double) {
+        public init(dx: Double, dy: Double, count: Double, vcount: Double? = nil) {
             self.dx = dx
             self.dy = dy
             self.count = count
+            self.vcount = vcount ?? count
+        }
+
+        private enum CodingKeys: String, CodingKey { case dx, dy, count, vcount }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            dx = try c.decodeIfPresent(Double.self, forKey: .dx) ?? 0
+            dy = try c.decodeIfPresent(Double.self, forKey: .dy) ?? 0
+            count = try c.decodeIfPresent(Double.self, forKey: .count) ?? 0
+            // Stored before practice and typing were told apart: its height came mostly from practice.
+            vcount = try c.decodeIfPresent(Double.self, forKey: .vcount) ?? -1
         }
     }
     public var left = Side()
@@ -159,6 +177,13 @@ public struct TouchBias: Codable, Equatable, Sendable {
         bottom = try c.decodeIfPresent(Side.self, forKey: .bottom) ?? Side()
         keys = try c.decodeIfPresent([String: Side].self, forKey: .keys) ?? [:]
         practised = try c.decodeIfPresent(Double.self, forKey: .practised) ?? 0
+        // Older files: the keys' heights came from practice, so they start over from real typing;
+        // the space bar's keeps a little weight. (The halves learn height from both, as before.)
+        for (k, side) in keys where side.vcount < 0 { keys[k]?.vcount = 0 }
+        if bottom.vcount < 0 { bottom.vcount = min(bottom.count, 8) }
+        for side in [\TouchBias.left, \TouchBias.right] where self[keyPath: side].vcount < 0 {
+            self[keyPath: side].vcount = self[keyPath: side].count
+        }
     }
 
     private static func clamp(_ size: CGSize, to limit: CGSize = limit) -> CGSize {
@@ -191,7 +216,8 @@ public struct TouchBias: Codable, Equatable, Sendable {
     private func deviation(_ letter: Character, from half: CGSize) -> CGSize {
         guard let side = keys[String(letter)], side.count > 0 else { return .zero }
         let trust = side.count / (side.count + Self.keyPriorWeight)
-        return CGSize(width: (side.dx - half.width) * trust, height: (side.dy - half.height) * trust)
+        let vtrust = side.vcount / (side.vcount + Self.keyPriorWeight)
+        return CGSize(width: (side.dx - half.width) * trust, height: (side.dy - half.height) * vtrust)
     }
 
     /// What to subtract from a tap on this letter key.
@@ -232,7 +258,9 @@ public struct TouchBias: Codable, Equatable, Sendable {
     }
 
     /// How far below the middle of the space bar its taps land.
-    public var bottomDrop: CGFloat { Self.estimate(bottom).height }
+    public var bottomDrop: CGFloat {
+        Self.estimate(Side(dx: 0, dy: bottom.dy, count: bottom.vcount)).height
+    }
 
     /// Records a tap that landed `offset` from the middle of the key it typed. `pitch` is the
     /// distance between key centres. Only taps that, once corrected, sit clearly on their key
@@ -257,24 +285,29 @@ public struct TouchBias: Codable, Equatable, Sendable {
 
     /// Records a practice tap: the key that was meant is known, so every tap counts, and
     /// counts double, wherever it landed.
+    /// (How far across only, for the key itself: see `Side.vcount`.)
     public mutating func train(letter: Character, offset: CGSize, leftHalf: Bool) {
         if leftHalf { Self.add(offset, to: &left, weight: 2) } else { Self.add(offset, to: &right, weight: 2) }
-        Self.add(offset, to: &keys[String(letter), default: Side()], weight: 2, window: 60)
+        Self.add(offset, to: &keys[String(letter), default: Side()], weight: 2, window: 60, height: false)
         practised += 1
     }
 
-    /// Records a practice tap meant for the space bar that landed `dy` below its middle.
+    /// Records a practice tap meant for the space bar. Only counted: how high taps land on the
+    /// space bar is learned from real typing (see `Side.vcount`).
     public mutating func trainBottom(dy: CGFloat) {
-        Self.add(CGSize(width: 0, height: dy), to: &bottom, weight: 2)
         practised += 1
     }
 
-    private static func add(_ offset: CGSize, to side: inout Side, weight: Double = 1, window: Double = 150) {
+    private static func add(_ offset: CGSize, to side: inout Side, weight: Double = 1, window: Double = 150,
+                            height: Bool = true) {
         side.count = min(side.count + weight, 400)
         // A plain average at first, then a slow moving one that follows changes of grip.
         let rate = min(1, weight / min(side.count, window))
         side.dx += (Double(offset.width) - side.dx) * rate
-        side.dy += (Double(offset.height) - side.dy) * rate
+        guard height else { return }
+        side.vcount = min(side.vcount + weight, 400)
+        let vrate = min(1, weight / min(side.vcount, window))
+        side.dy += (Double(offset.height) - side.dy) * vrate
     }
 }
 
