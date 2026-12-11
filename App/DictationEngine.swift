@@ -226,7 +226,7 @@ final class DictationEngine: ObservableObject {
     }
 
     private func startSession() async -> Bool {
-        if capture.isRunning { return true }
+        if capture.isReady { return true }
         if micPermission != .granted {
             guard await requestMicPermission() else {
                 errorMessage = "Microphone access is off. Turn it on in Settings → Murmur."
@@ -235,9 +235,15 @@ final class DictationEngine: ObservableObject {
             }
         }
         do {
-            try capture.start()
+            if settings.keepMicOn {
+                buffer.clearPreroll()
+                try capture.start()
+            } else {
+                try capture.startStandby()
+            }
         } catch {
-            // Starting the mic from the background isn't allowed; the keyboard will open the app.
+            // Starting audio from the background isn't allowed; the keyboard will open the app.
+            capture.stop()
             errorMessage = "Couldn't start the mic: \(error.localizedDescription)"
             phase = .idle
             publish()
@@ -294,7 +300,7 @@ final class DictationEngine: ObservableObject {
     }
 
     private func tick() {
-        guard capture.isRunning else { return }
+        guard capture.isReady else { return }
         if phase == .live, let expires = sessionExpires, Date() >= expires {
             endSession()
             return
@@ -310,6 +316,17 @@ final class DictationEngine: ObservableObject {
         defer { starting = false }
         guard await startSession() else { return }
         guard phase == .live else { return }
+        if !capture.isRunning {
+            buffer.clearPreroll()
+            do {
+                try capture.start()
+            } catch {
+                // iOS refused the mic from the background. End the session so the keyboard
+                // opens the app, where starting it is always allowed.
+                endSession(reason: "Couldn't start the mic: \(error.localizedDescription)")
+                return
+            }
+        }
 
         generation += 1
         let gen = generation
@@ -333,6 +350,7 @@ final class DictationEngine: ObservableObject {
         phase = .finishing
         publish()
         buffer.end()
+        releaseMicIfIdle()
         // Let the in-flight pass finish rather than cancelling it: its result is still
         // useful, and cancelling WhisperKit mid-pass only throws CancellationError.
         let loop = loopTask
@@ -373,7 +391,7 @@ final class DictationEngine: ObservableObject {
         }
         partialText = ""
         partialStable = 0
-        phase = capture.isRunning ? .live : .idle
+        phase = capture.isReady ? .live : .idle
         extendSession()
         publish()
     }
@@ -383,11 +401,23 @@ final class DictationEngine: ObservableObject {
         generation += 1
         loopTask = nil
         buffer.end()
+        releaseMicIfIdle()
         partialText = ""
         partialStable = 0
-        phase = capture.isRunning ? .live : .idle
+        phase = capture.isReady ? .live : .idle
         extendSession()
         publish()
+    }
+
+    /// Between dictations the mic is off unless it's kept on; standby keeps the app alive.
+    private func releaseMicIfIdle() {
+        guard !settings.keepMicOn, capture.isRunning else { return }
+        do {
+            try capture.startStandby()
+            capture.stopMic()
+        } catch {
+            // No standby means no way to keep running with the mic off: keep the mic on.
+        }
     }
 
     private func streamLoop(_ gen: Int) async {
@@ -497,8 +527,16 @@ final class DictationEngine: ObservableObject {
         if old.modelChoice != settings.modelChoice, phase != .recording, phase != .finishing {
             loadModel()
         }
-        if old.sessionMinutes != settings.sessionMinutes, capture.isRunning {
+        if old.sessionMinutes != settings.sessionMinutes, capture.isReady {
             extendSession()
+        }
+        if old.keepMicOn != settings.keepMicOn, capture.isReady, phase == .live {
+            if settings.keepMicOn {
+                buffer.clearPreroll()
+                try? capture.start()
+            } else {
+                releaseMicIfIdle()
+            }
         }
     }
 
@@ -528,7 +566,7 @@ final class DictationEngine: ObservableObject {
         }
         let state = SharedState(
             phase: phase,
-            heartbeat: capture.isRunning ? Date() : .distantPast,
+            heartbeat: capture.isReady ? Date() : .distantPast,
             partialText: partialText,
             partialStable: partialStable,
             final: currentFinal,

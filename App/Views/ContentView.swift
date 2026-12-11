@@ -305,7 +305,7 @@ private struct StatusLine: View {
         if engine.phase != .idle, let expires = engine.sessionExpires {
             HStack(spacing: 6) {
                 Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-                Text("Mic on until \(expires, style: .time)")
+                Text("\(engine.settings.keepMicOn ? "Mic on" : "Ready") until \(expires, style: .time)")
                 Text("·").foregroundStyle(.tertiary)
                 Button("Turn off") { engine.endSession() }
                     .fontWeight(.bold)

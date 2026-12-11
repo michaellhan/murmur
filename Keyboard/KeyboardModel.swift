@@ -118,6 +118,13 @@ final class KeyboardModel: ObservableObject {
                 || (pending == .stop && effective != .recording)
                 || (pending == .cancel && effective != .recording && effective != .finishing)
             if caughtUp { self.pending = nil }
+            if pending == .start, effective == .idle {
+                // The app couldn't turn the mic on from the background (or iOS closed it):
+                // open it, where starting is always allowed, rather than leave the tap dead.
+                self.pending = nil
+                awaitingFinal = true
+                controller?.openApp(MurmurIDs.dictateURL)
+            }
         }
         // Assign only on change: every @Published write redraws the whole keyboard, and this
         // runs twice a second (and setting an equal value still counts as a change).

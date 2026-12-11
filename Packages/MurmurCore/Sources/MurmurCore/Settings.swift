@@ -79,6 +79,10 @@ public struct MurmurSettings: Codable, Equatable, Sendable {
     public var chineseScript: ChineseScript
     public var modelChoice: ModelChoice
     public var sessionMinutes: Int
+    /// Keep the mic capturing between dictations (instant start, 0.3 s pre-roll) instead of
+    /// turning it on for each one. Off by default: the mic indicator stays on and iOS mutes
+    /// some sounds while it records.
+    public var keepMicOn: Bool
     public var vocabulary: [String]
     public var cleanupEnabled: Bool
     public var cleanupModel: CleanupModel
@@ -88,6 +92,7 @@ public struct MurmurSettings: Codable, Equatable, Sendable {
         chineseScript: ChineseScript = .simplified,
         modelChoice: ModelChoice = .auto,
         sessionMinutes: Int = 10,
+        keepMicOn: Bool = false,
         vocabulary: [String] = [],
         cleanupEnabled: Bool = false,
         cleanupModel: CleanupModel = .haiku
@@ -96,6 +101,7 @@ public struct MurmurSettings: Codable, Equatable, Sendable {
         self.chineseScript = chineseScript
         self.modelChoice = modelChoice
         self.sessionMinutes = sessionMinutes
+        self.keepMicOn = keepMicOn
         self.vocabulary = vocabulary
         self.cleanupEnabled = cleanupEnabled
         self.cleanupModel = cleanupModel
@@ -103,7 +109,7 @@ public struct MurmurSettings: Codable, Equatable, Sendable {
 
     // Decode field by field so a settings file from an older build never resets everything.
     private enum CodingKeys: String, CodingKey {
-        case languageMode, chineseScript, modelChoice, sessionMinutes, vocabulary, cleanupEnabled, cleanupModel
+        case languageMode, chineseScript, modelChoice, sessionMinutes, keepMicOn, vocabulary, cleanupEnabled, cleanupModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -113,6 +119,7 @@ public struct MurmurSettings: Codable, Equatable, Sendable {
         chineseScript = (try? c.decode(ChineseScript.self, forKey: .chineseScript)) ?? d.chineseScript
         modelChoice = (try? c.decode(ModelChoice.self, forKey: .modelChoice)) ?? d.modelChoice
         sessionMinutes = (try? c.decode(Int.self, forKey: .sessionMinutes)) ?? d.sessionMinutes
+        keepMicOn = (try? c.decode(Bool.self, forKey: .keepMicOn)) ?? d.keepMicOn
         vocabulary = (try? c.decode([String].self, forKey: .vocabulary)) ?? d.vocabulary
         cleanupEnabled = (try? c.decode(Bool.self, forKey: .cleanupEnabled)) ?? d.cleanupEnabled
         cleanupModel = (try? c.decode(CleanupModel.self, forKey: .cleanupModel)) ?? d.cleanupModel

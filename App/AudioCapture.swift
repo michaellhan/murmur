@@ -1,8 +1,11 @@
 import AVFoundation
 
-/// Keeps the mic open for the whole session and hands out 16 kHz mono samples.
-/// Recording keeps the app running in the background (UIBackgroundModes: audio), which is
-/// what lets the keyboard start later dictations without jumping to the app.
+/// Hands out 16 kHz mono mic samples, and keeps the app running in the background
+/// (UIBackgroundModes: audio) so the keyboard can start dictations without jumping to the app.
+///
+/// Two engines share one playAndRecord session: `standby` only plays silence, which keeps the
+/// app alive with the mic off (no orange dot, haptics as usual); `engine` is the mic, started
+/// for each dictation, or for the whole session when the mic is kept on.
 final class AudioCapture {
     enum CaptureError: LocalizedError {
         case noInput
@@ -10,6 +13,9 @@ final class AudioCapture {
     }
 
     private var engine = AVAudioEngine()
+    private var standby = AVAudioEngine()
+    private var silence: AVAudioSourceNode?
+    private var standbyObserver: NSObjectProtocol?
     private var converter: AVAudioConverter?
     private var converterInput: AVAudioFormat?
     private var configObserver: NSObjectProtocol?
@@ -20,13 +26,18 @@ final class AudioCapture {
     /// Called on the main queue when iOS stops the mic (phone call, Siri, another app taking it).
     var onInterrupted: (() -> Void)?
 
+    /// The mic is capturing.
     private(set) var isRunning = false
+    /// The silent keep-alive is playing.
+    private(set) var isStandby = false
+    /// The app can take dictations from the keyboard: standing by or capturing.
+    var isReady: Bool { isRunning || isStandby }
     private var observers: [NSObjectProtocol] = []
 
     init() {
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            guard let self, self.isRunning,
+            guard let self, self.isReady,
                   let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
             self.stop()
@@ -36,9 +47,12 @@ final class AudioCapture {
         observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             // The old engine is dead after a media-services reset; build a new one.
             guard let self else { return }
-            let wasRunning = self.isRunning
+            let wasRunning = self.isReady
             self.isRunning = false
+            self.isStandby = false
             self.engine = AVAudioEngine()
+            self.standby = AVAudioEngine()
+            self.silence = nil
             self.converter = nil
             self.converterInput = nil
             self.observeEngineConfiguration()
@@ -55,19 +69,56 @@ final class AudioCapture {
             self.isRunning = false
             do { try self.start() } catch { self.onInterrupted?() }
         }
+        if let standbyObserver { NotificationCenter.default.removeObserver(standbyObserver) }
+        standbyObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: standby, queue: .main) { [weak self] _ in
+            // A route change stops the engine; without the silence playing iOS suspends the app.
+            guard let self, self.isStandby else { return }
+            self.isStandby = false
+            do { try self.startStandby() } catch { if !self.isRunning { self.onInterrupted?() } }
+        }
     }
 
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        if let standbyObserver { NotificationCenter.default.removeObserver(standbyObserver) }
     }
 
+    private func activateSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        // mixWithOthers: don't stop the user's music or podcast just because Murmur is ready.
+        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+        // iOS mutes haptics (keyboard taps included) and system sounds while an app records.
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        try session.setActive(true)
+    }
+
+    /// Keep the app alive with the mic off by playing silence.
+    func startStandby() throws {
+        guard !isStandby else { return }
+        try activateSession()
+        if silence == nil {
+            let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+            let silence = AVAudioSourceNode(format: format) { isSilence, _, _, buffers in
+                for buf in UnsafeMutableAudioBufferListPointer(buffers) {
+                    if let data = buf.mData { memset(data, 0, Int(buf.mDataByteSize)) }
+                }
+                isSilence.pointee = true
+                return noErr
+            }
+            standby.attach(silence)
+            standby.connect(silence, to: standby.mainMixerNode, format: format)
+            self.silence = silence
+        }
+        standby.prepare()
+        try standby.start()
+        isStandby = true
+    }
+
+    /// Start the mic. Throws if iOS won't allow it (e.g. from the background without standby).
     func start() throws {
         guard !isRunning else { return }
-        let session = AVAudioSession.sharedInstance()
-        // mixWithOthers: don't stop the user's music or podcast just because the mic is live.
-        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
-        try session.setActive(true)
+        try activateSession()
 
         let input = engine.inputNode
         let inFormat = input.outputFormat(forBus: 0)
@@ -84,10 +135,18 @@ final class AudioCapture {
         isRunning = true
     }
 
-    func stop() {
+    /// Turn the mic off; standby (if any) keeps the app alive.
+    func stopMic() {
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning { engine.stop() }
         isRunning = false
+    }
+
+    /// Mic and standby off; the app may now be suspended.
+    func stop() {
+        stopMic()
+        if standby.isRunning { standby.stop() }
+        isStandby = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -126,6 +185,13 @@ final class SampleBuffer {
     private var preroll: [Float] = []
     private var collecting = false
     private let prerollSamples = 16_000 * 3 / 10 // 0.3 s
+
+    /// Forget the pre-roll: call before the mic starts again, so audio from a previous
+    /// mic period isn't stitched onto the front of the next utterance.
+    func clearPreroll() {
+        lock.lock(); defer { lock.unlock() }
+        preroll.removeAll(keepingCapacity: true)
+    }
 
     func begin() {
         lock.lock(); defer { lock.unlock() }

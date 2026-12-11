@@ -103,7 +103,8 @@ struct SettingsView: View {
             }
 
             Section {
-                Picker("Mic stays on for", selection: $engine.settings.sessionMinutes) {
+                Toggle("Keep mic on between dictations", isOn: $engine.settings.keepMicOn)
+                Picker("Ready for", selection: $engine.settings.sessionMinutes) {
                     Text("1 min").tag(1)
                     Text("5 min").tag(5)
                     Text("10 min").tag(10)
@@ -126,7 +127,9 @@ struct SettingsView: View {
             } header: {
                 Text("Dictation")
             } footer: {
-                Text("Mic stays on so the keyboard can start without opening Murmur again.")
+                Text(engine.settings.keepMicOn
+                     ? "The mic stays on so dictation starts instantly. iOS shows the mic indicator the whole time."
+                     : "Murmur waits in the background with the mic off, so the keyboard can start without opening Murmur again. The mic turns on only while you dictate.")
             }
 
             Section("Setup") {
