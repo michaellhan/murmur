@@ -53,6 +53,13 @@ struct ContentView: View {
             if let s = UserDefaults.standard.string(forKey: "demoSheet") { sheet = Sheet(rawValue: s) }
         }
         .preferredColorScheme(UserDefaults.standard.bool(forKey: "demoLight") ? .light : nil)
+        // Marker for the screenshot script on demo pages (as on the keyboard lab): a capture
+        // without it isn't this page, and is deleted unseen.
+        .overlay(alignment: .topLeading) {
+            if UserDefaults.standard.string(forKey: "demo") != nil {
+                Color(red: 1, green: 0, blue: 1).frame(width: 6, height: 6).ignoresSafeArea()
+            }
+        }
         #endif
     }
 
@@ -387,18 +394,25 @@ private struct BarButton: View {
 
     var body: some View {
         Button(action: action) {
+            // The count rides on the icon's corner, not beside the title: three buttons share
+            // the row, and "History" plus a count beside it was cut down to "Hi…".
             HStack(spacing: 6) {
                 Image(systemName: symbol)
+                    .overlay(alignment: .topTrailing) {
+                        if let badge {
+                            Text(badge)
+                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(Color.accentColor, in: Capsule())
+                                .fixedSize()
+                                .offset(x: 9, y: -9)
+                        }
+                    }
                 Text(title)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                if let badge {
-                    Text(badge)
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.15), in: Capsule())
-                }
             }
             .font(.body.weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 52)
