@@ -222,23 +222,35 @@ final class DictationEngine: ObservableObject {
                 // Mic on: straight back to the app you were typing in. If iOS won't, the
                 // banner and the "◀ App" corner are still there.
                 guard phase == .recording else { return }
-                // The corner's action can arrive a moment after the URL: give it up to a second.
-                var route = AppReturn.back(to: returnTo, pid: returnPID)
+                // iOS sets up the "◀ App" corner a moment after the URL arrives, while the app is
+                // still switching in: keep checking for up to 3 s (until the app is in front and
+                // has it), and stop if you've already gone back yourself.
+                var route: String?
                 var waited = 0
-                while route == nil, waited < 5, phase == .recording,
-                      UIApplication.shared.applicationState == .active {
-                    try? await Task.sleep(for: .milliseconds(200))
+                var seen: [String] = []
+                var lastNote = ""
+                while waited <= 30, phase == .recording {
+                    let state = UIApplication.shared.applicationState
+                    if state == .background { seen.append("background"); break }
+                    let corner = AppReturn.viaCorner(go: false)
+                    let note = "\(state == .active ? "a" : "i")\(corner.bundleID != nil || AppReturn.hasCorner ? "+" : "-")"
+                    if note != lastNote { seen.append("\(waited * 100)ms \(note)"); lastNote = note }
+                    // Only once the app is fully in front: iOS may ignore a switch asked for mid-way.
+                    if state == .active, AppReturn.hasCorner || waited >= 15 {
+                        route = AppReturn.back(to: returnTo, pid: returnPID)
+                        if route != nil { break }
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
                     waited += 1
-                    route = AppReturn.back(to: returnTo, pid: returnPID)
                 }
                 if route != nil { launchedFromKeyboard = false }
                 #if DEBUG
                 // What the jump back did, in Documents/return.txt (no text, just the route).
-                let taken = route, waitedMs = waited * 200
+                let taken = route, waitedMs = waited * 100, checks = seen.joined(separator: ",")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     let state = UIApplication.shared.applicationState
-                    let line = "\(Date()) url \(url.absoluteString) route \(taken ?? "none") after \(waitedMs) ms "
-                        + "then \(state == .active ? "still in Murmur" : "left Murmur")\n"
+                    let line = "\(Date()) url \(url.absoluteString) route \(taken ?? "none") after \(waitedMs) ms [\(checks)] "
+                        + "then \(state == .active ? "still in Murmur" : "left Murmur") corner now \(AppReturn.hasCorner)\n"
                     let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                         .appendingPathComponent("return.txt")
                     if let handle = try? FileHandle(forWritingTo: file) {

@@ -22,6 +22,13 @@ enum AppReturn {
     /// gives the app a navigation action naming where the corner leads; tapping the corner
     /// answers it. Answering it here goes back exactly as that tap would. Returns the app it
     /// leads to (nil if there's no corner) and whether it was answered.
+    /// Whether iOS has given the app a "◀ App" corner right now.
+    static var hasCorner: Bool {
+        let app = UIApplication.shared
+        guard app.responds(to: NSSelectorFromString("_systemNavigationAction")) else { return false }
+        return app.value(forKey: "_systemNavigationAction") is NSObject
+    }
+
     static func viaCorner(go: Bool) -> (bundleID: String?, went: Bool) {
         let app = UIApplication.shared
         let getter = NSSelectorFromString("_systemNavigationAction")
