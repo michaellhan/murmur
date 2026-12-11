@@ -128,8 +128,8 @@ struct SettingsView: View {
                 Text("Dictation")
             } footer: {
                 Text(engine.settings.keepMicOn
-                     ? "The mic stays on so dictation starts instantly. iOS shows the mic indicator the whole time."
-                     : "Murmur waits in the background with the mic off, so the keyboard can start without opening Murmur again. The mic turns on only while you dictate.")
+                     ? "The mic stays on while Murmur is ready, so the keyboard starts dictating without opening Murmur. Nothing is kept between dictations. iOS shows the mic indicator the whole time."
+                     : "The mic turns on only while you dictate. iOS won't turn it on for Murmur in the background, so each dictation opens Murmur and you tap ◀ to go back.")
             }
 
             Section("Setup") {

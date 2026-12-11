@@ -157,7 +157,6 @@ final class KeyboardViewController: UIInputViewController {
         super.textDidChange(textInput)
         model.refreshReturnKey()
         model.typist.textDidChange()
-        model.textChanged()
     }
 
     /// Opens the app to start dictating, telling it which app to send you back to.

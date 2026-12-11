@@ -80,8 +80,9 @@ public struct MurmurSettings: Codable, Equatable, Sendable {
     public var modelChoice: ModelChoice
     public var sessionMinutes: Int
     /// Keep the mic capturing between dictations (instant start, 0.3 s pre-roll) instead of
-    /// turning it on for each one. Off by default: the mic indicator stays on and iOS mutes
-    /// some sounds while it records.
+    /// turning it on for each one. On by default: iOS won't turn the mic on for an app in the
+    /// background (checked on iOS 27, error '!int'), so with it off every dictation after the
+    /// first has to open Murmur again. The cost: the mic indicator stays on for the session.
     public var keepMicOn: Bool
     public var vocabulary: [String]
     public var cleanupEnabled: Bool
@@ -92,7 +93,7 @@ public struct MurmurSettings: Codable, Equatable, Sendable {
         chineseScript: ChineseScript = .simplified,
         modelChoice: ModelChoice = .auto,
         sessionMinutes: Int = 10,
-        keepMicOn: Bool = false,
+        keepMicOn: Bool = true,
         vocabulary: [String] = [],
         cleanupEnabled: Bool = false,
         cleanupModel: CleanupModel = .haiku

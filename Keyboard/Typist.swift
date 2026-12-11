@@ -52,11 +52,6 @@ final class Typist: ObservableObject {
     var onModeChange: ((TypingMode) -> Void)?
     /// The mic key.
     var onMic: (() -> Void)?
-    /// The return key typed a return (not a pinyin commit).
-    var onReturn: (() -> Void)?
-    /// When one of this keyboard's own keys last changed the text: a field that empties right
-    /// after is this keyboard's doing, not the app sending the message.
-    private(set) var lastKeyAt = Date.distantPast
 
     private let target: TextTarget
     private let checker = UITextChecker()
@@ -178,7 +173,6 @@ final class Typist: ObservableObject {
     // MARK: Keys
 
     func key(_ kind: KeyKind) {
-        lastKeyAt = Date()
         switch kind {
         case .char(let s): type(s)
         case .shift: tapShift()
@@ -211,7 +205,6 @@ final class Typist: ObservableObject {
 
     /// Held delete, after a moment: whole words at a time (as the system keyboard does).
     func deleteWord() {
-        lastKeyAt = Date()
         lastWasSpace = false
         lastCorrection = nil
         if composer.isComposing {
@@ -396,7 +389,6 @@ final class Typist: ObservableObject {
         }
         proxy?.insertText("\n")
         refreshContext()
-        onReturn?()
     }
 
     private func toggleMode() {

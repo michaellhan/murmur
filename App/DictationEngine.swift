@@ -89,6 +89,14 @@ final class DictationEngine: ObservableObject {
             errorMessage = "App Group unavailable: the keyboard can't talk to the app."
         }
         settings = store.settings
+        // Once: the mic now stays on through a session by default (see MurmurSettings.keepMicOn).
+        if !UserDefaults.standard.bool(forKey: "micOnByDefault") {
+            UserDefaults.standard.set(true, forKey: "micOnByDefault")
+            if !settings.keepMicOn {
+                settings.keepMicOn = true
+                store.writeSettings(settings)
+            }
+        }
         history = store.history
         keyboardPing = store.keyboardPing
 
@@ -108,9 +116,35 @@ final class DictationEngine: ObservableObject {
         }
         #endif
         loadModel()
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "bgTest") { Task { await backgroundStartTest() } }
+        #endif
     }
 
     #if DEBUG
+    /// `-bgTest YES`: can a dictation start while the app is in the background, after a first
+    /// one stopped? Starts and stops one in front, switches to Settings, then starts another
+    /// from behind. Notes go to Documents/bgtest.txt (no audio or text is kept).
+    private func backgroundStartTest() async {
+        var lines: [String] = []
+        func note(_ s: String) {
+            let state = UIApplication.shared.applicationState
+            lines.append("\(s): phase \(phase) mic \(capture.isRunning) ready \(capture.isReady) app \(state == .active ? "front" : state == .background ? "behind" : "inactive") \(errorMessage ?? "")")
+        }
+        try? await Task.sleep(for: .seconds(3))
+        await startDictation(); note("start in front")
+        try? await Task.sleep(for: .seconds(2))
+        await stopDictation(); note("stopped")
+        AppReturn.open("com.apple.Preferences")
+        try? await Task.sleep(for: .seconds(4)); note("after switching away")
+        await startDictation(); note("start from behind")
+        try? await Task.sleep(for: .seconds(2)); note("2 s later")
+        await stopDictation(); note("stopped again")
+        endSession(); note("ended")
+        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("bgtest.txt")
+        try? lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+    }
+
     /// Screenshot states for design review: launch with `-demo home|live|setup|download`.
     private func applyDemo(_ name: String) {
         modelStatus = .ready(ModelChoice.largeVariant)
@@ -483,13 +517,7 @@ final class DictationEngine: ObservableObject {
 
     /// Between dictations the mic is off unless it's kept on; standby keeps the app alive.
     private func releaseMicIfIdle() {
-        guard !settings.keepMicOn else { return }
-        releaseMic()
-    }
-
-    /// Mic off, standby on: the app keeps running, and the next dictation turns the mic back on.
-    private func releaseMic() {
-        guard capture.isRunning else { return }
+        guard !settings.keepMicOn, capture.isRunning else { return }
         do {
             try capture.startStandby()
             capture.stopMic()
@@ -588,12 +616,6 @@ final class DictationEngine: ObservableObject {
         case .start: Task { await startDictation() }
         case .stop: Task { await stopDictation() }
         case .cancel: cancelDictation()
-        case .end:
-            // Sent: mic off until the next dictation (even with "keep mic on"), but the app stays
-            // up with the model loaded. Ending the session instead let iOS suspend and then kill
-            // the app (it holds a 626 MB model), so the next tap opened it cold and waited on
-            // "Loading model…". Not if a new dictation has already begun.
-            if phase == .live { releaseMic() }
         }
     }
 

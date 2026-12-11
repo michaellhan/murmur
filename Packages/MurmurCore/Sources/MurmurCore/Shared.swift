@@ -113,8 +113,6 @@ public struct SharedState: Codable, Equatable, Sendable {
 
 public enum Command: String, Codable, Sendable {
     case start, stop, cancel
-    /// The message was sent: turn the mic off and end the session (if nothing is being said).
-    case end
 }
 
 /// Written by the keyboard to command.json; read by the app.
